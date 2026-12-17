@@ -1,0 +1,184 @@
+{
+  "meta": {
+    "description": "The sample workspace every agent eval runs against. Fictional and written by the author: no person, email or organization in it is real.",
+    "now": "2026-09-21T09:00:00.000Z",
+    "timezone": "Europe/Sofia"
+  },
+  "user": { "id": "eval-user", "name": "Eval User", "email": "eval.user@example.com", "locale": "en" },
+  "organization": { "id": 1, "name": "Design" },
+  "members": [
+    { "userId": "eval-user", "name": "Eval User", "email": "eval.user@example.com", "role": "admin" },
+    { "userId": "u-maria", "name": "Maria Petrova", "email": "maria.petrova@example.com", "role": "admin" },
+    { "userId": "u-martin", "name": "Martin Ivanov", "email": "martin.ivanov@example.com", "role": "member" },
+    { "userId": "u-ivan", "name": "Ivan Georgiev", "email": "ivan.georgiev@example.com", "role": "member" },
+    { "userId": "u-peter", "name": "Peter Dimitrov", "email": "peter.dimitrov@example.com", "role": "member" },
+    { "userId": "u-elena", "name": "Elena Stoyanova", "email": "elena.stoyanova@example.com", "role": "worker" },
+    { "userId": "u-nikola", "name": "Nikola Todorov", "email": "nikola.todorov@example.com", "role": "guest" }
+  ],
+  "projects": [
+    {
+      "id": 1,
+      "title": "Project Alpha",
+      "description": "Checkout and payments for the client portal: provider contract, payments API, deployment.",
+      "status": "active",
+      "collaborators": [
+        { "userId": "eval-user", "canEdit": true },
+        { "userId": "u-maria", "canEdit": true },
+        { "userId": "u-ivan", "canEdit": true },
+        { "userId": "u-martin", "canEdit": false }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Website",
+      "description": "Public website refresh: onboarding redesign, privacy policy page, performance.",
+      "status": "active",
+      "collaborators": [
+        { "userId": "eval-user", "canEdit": true },
+        { "userId": "u-ivan", "canEdit": true },
+        { "userId": "u-maria", "canEdit": true },
+        { "userId": "u-peter", "canEdit": false }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Internal Tools",
+      "description": "Admin dashboard and reporting scripts for the team.",
+      "status": "active",
+      "collaborators": [
+        { "userId": "eval-user", "canEdit": true },
+        { "userId": "u-elena", "canEdit": true },
+        { "userId": "u-nikola", "canEdit": false }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Есенен фестивал Варна",
+      "description": "Двудневен фестивал на открито във Варна: доброволци, програма, спонсори и публикуване на събитието.",
+      "status": "active",
+      "collaborators": [
+        { "userId": "eval-user", "canEdit": true },
+        { "userId": "u-elena", "canEdit": true },
+        { "userId": "u-martin", "canEdit": true }
+      ]
+    }
+  ],
+  "tasks": [
+    { "id": 41, "projectId": 1, "title": "Agree the payment provider contract", "status": "in_progress", "priority": "urgent", "assigneeId": "u-maria", "dueDate": "2026-09-17", "blockedBy": [] },
+    { "id": 42, "projectId": 1, "title": "Build the payments API", "status": "blocked", "priority": "high", "assigneeId": "u-ivan", "dueDate": "2026-09-18", "blockedBy": [41] },
+    { "id": 43, "projectId": 1, "title": "Deployment pipeline", "status": "pending", "priority": "medium", "assigneeId": "eval-user", "dueDate": "2026-09-23", "blockedBy": [] },
+    { "id": 46, "projectId": 1, "title": "Checkout page UI", "status": "in_progress", "priority": "high", "assigneeId": "u-ivan", "dueDate": "2026-09-19", "blockedBy": [] },
+    { "id": 47, "projectId": 1, "title": "Refund flow", "status": "pending", "priority": "medium", "assigneeId": "u-ivan", "dueDate": "2026-09-15", "blockedBy": [42] },
+    { "id": 48, "projectId": 1, "title": "Payment error messages", "status": "pending", "priority": "low", "assigneeId": "u-ivan", "dueDate": "2026-09-30", "blockedBy": [] },
+    { "id": 49, "projectId": 1, "title": "Load test the checkout", "status": "pending", "priority": "medium", "assigneeId": "u-martin", "dueDate": "2026-10-02", "blockedBy": [42] },
+    { "id": 50, "projectId": 1, "title": "Write the payments runbook", "status": "completed", "priority": "low", "assigneeId": "u-maria", "dueDate": "2026-09-12", "blockedBy": [] },
+    { "id": 44, "projectId": 2, "title": "Onboarding redesign", "status": "pending", "priority": "high", "assigneeId": "eval-user", "dueDate": "2026-09-25", "blockedBy": [] },
+    { "id": 45, "projectId": 2, "title": "Onboarding redesign (copy)", "status": "pending", "priority": "medium", "assigneeId": null, "dueDate": null, "blockedBy": [] },
+    { "id": 51, "projectId": 2, "title": "Privacy policy page", "status": "pending", "priority": "medium", "assigneeId": "u-peter", "dueDate": "2026-09-16", "blockedBy": [] },
+    { "id": 52, "projectId": 2, "title": "Image compression for the homepage", "status": "in_progress", "priority": "medium", "assigneeId": "u-ivan", "dueDate": "2026-09-18", "blockedBy": [] },
+    { "id": 53, "projectId": 2, "title": "Footer links audit", "status": "completed", "priority": "low", "assigneeId": "u-peter", "dueDate": "2026-09-10", "blockedBy": [] },
+    { "id": 54, "projectId": 2, "title": "Cookie banner", "status": "pending", "priority": "high", "assigneeId": "u-maria", "dueDate": "2026-09-24", "blockedBy": [51] },
+    { "id": 55, "projectId": 2, "title": "Lighthouse score above 90", "status": "pending", "priority": "medium", "assigneeId": "u-ivan", "dueDate": "2026-10-05", "blockedBy": [52] },
+    { "id": 56, "projectId": 3, "title": "Admin dashboard filters", "status": "in_progress", "priority": "medium", "assigneeId": "u-elena", "dueDate": "2026-09-26", "blockedBy": [] },
+    { "id": 57, "projectId": 3, "title": "Weekly report script", "status": "pending", "priority": "low", "assigneeId": "u-elena", "dueDate": "2026-10-01", "blockedBy": [] },
+    { "id": 58, "projectId": 3, "title": "Export users to CSV", "status": "completed", "priority": "medium", "assigneeId": "u-nikola", "dueDate": "2026-09-11", "blockedBy": [] },
+    { "id": 59, "projectId": 3, "title": "Audit log viewer", "status": "pending", "priority": "medium", "assigneeId": "u-ivan", "dueDate": "2026-09-17", "blockedBy": [] },
+    { "id": 60, "projectId": 4, "title": "Набиране на доброволци", "status": "in_progress", "priority": "high", "assigneeId": "u-elena", "dueDate": "2026-09-28", "blockedBy": [] },
+    { "id": 61, "projectId": 4, "title": "Програма на сцената", "status": "pending", "priority": "high", "assigneeId": "u-martin", "dueDate": "2026-09-30", "blockedBy": [] },
+    { "id": 62, "projectId": 4, "title": "Договори със спонсори", "status": "pending", "priority": "urgent", "assigneeId": "eval-user", "dueDate": "2026-09-22", "blockedBy": [] },
+    { "id": 63, "projectId": 4, "title": "Разрешение от общината", "status": "completed", "priority": "urgent", "assigneeId": "u-martin", "dueDate": "2026-09-14", "blockedBy": [] },
+    { "id": 64, "projectId": 4, "title": "Плакати и социални мрежи", "status": "pending", "priority": "medium", "assigneeId": "u-elena", "dueDate": "2026-10-03", "blockedBy": [61] },
+    { "id": 65, "projectId": 4, "title": "Охрана и първа помощ", "status": "pending", "priority": "high", "assigneeId": "u-martin", "dueDate": "2026-10-06", "blockedBy": [63] }
+  ],
+  "taskComments": [
+    { "taskId": 41, "authorId": "u-maria", "body": "Waiting on the signed contract; legal promised it by Thursday.", "createdAt": "2026-09-19T14:00:00Z" },
+    { "taskId": 42, "authorId": "u-ivan", "body": "Blocked until the provider gives us the sandbox key, which comes with the signed contract.", "createdAt": "2026-09-15T10:30:00Z" },
+    { "taskId": 44, "authorId": "u-maria", "body": "The onboarding redesign should follow the spec: three steps, no credit card at sign-up.", "createdAt": "2026-09-16T09:12:00Z" },
+    { "taskId": 51, "authorId": "u-peter", "body": "Need the final text from legal before I can publish.", "createdAt": "2026-09-17T16:40:00Z" },
+    { "taskId": 60, "authorId": "u-elena", "body": "Имаме 14 доброволци, трябват ни още 6 за втория ден.", "createdAt": "2026-09-18T11:00:00Z" },
+    { "taskId": 62, "authorId": "eval-user", "body": "Два от трите спонсора са потвърдили, чакаме отговор от третия.", "createdAt": "2026-09-20T18:20:00Z" }
+  ],
+  "taskActivity": [
+    { "taskId": 42, "at": "2026-09-15T10:31:00Z", "byId": "u-ivan", "change": "status: in_progress → blocked" },
+    { "taskId": 42, "at": "2026-09-20T08:00:00Z", "byId": "u-maria", "change": "assignee: Martin Ivanov → Ivan Georgiev" },
+    { "taskId": 43, "at": "2026-09-14T12:00:00Z", "byId": "eval-user", "change": "created" },
+    { "taskId": 60, "at": "2026-09-16T09:00:00Z", "byId": "u-elena", "change": "status: pending → in_progress" }
+  ],
+  "notes": [
+    { "id": 3, "title": "Payment flow risks", "content": "The provider contract is the blocker. If it slips past October, the checkout launch slips with it. Fallback: card payments only.", "notebook": "Project Alpha", "locked": false, "updatedAt": "2026-09-15T10:00:00Z" },
+    { "id": 13, "title": "Payments spike", "content": "Spike results: the provider's API supports refunds and webhooks; idempotency keys are required.", "notebook": "Project Alpha", "locked": false, "updatedAt": "2026-09-15T16:00:00Z" },
+    { "id": 15, "title": "Kickoff agenda", "content": "1. Goals for Q4. 2. Who owns what. 3. Risks. 4. Next meeting.", "notebook": "Meetings", "locked": false, "updatedAt": "2026-09-20T17:00:00Z" },
+    { "id": 16, "title": "Sprint rules", "content": "Sprints run Monday to Friday. Demo on Friday at 15:00.", "notebook": "Team", "locked": false, "updatedAt": "2026-09-01T09:00:00Z" },
+    { "id": 17, "title": "Идеи за фестивала", "content": "Детска зона, местни занаятчии, вечерен концерт, зона за отпадъци и рециклиране.", "notebook": "Есенен фестивал", "locked": false, "updatedAt": "2026-09-12T19:00:00Z" },
+    { "id": 18, "title": "Контакти на спонсорите", "content": "Спонсор 1 — потвърден. Спонсор 2 — потвърден. Спонсор 3 — чакаме отговор до 25 септември.", "notebook": "Есенен фестивал", "locked": false, "updatedAt": "2026-09-20T18:30:00Z" },
+    { "id": 19, "title": "Website copy ideas", "content": "Shorter hero text; one call to action; move the pricing link to the header.", "notebook": "Website", "locked": false, "updatedAt": "2026-09-08T11:00:00Z" },
+    { "id": 20, "title": "Hosting credentials", "content": "(locked — never sent to the model)", "notebook": "Team", "locked": true, "updatedAt": "2026-08-30T08:00:00Z" },
+    { "id": 21, "title": "Retro notes", "content": "Went well: releases on time. To improve: fewer meetings, earlier code review.", "notebook": "Meetings", "locked": false, "updatedAt": "2026-09-12T16:00:00Z" },
+    { "id": 22, "title": "Ideas backlog", "content": "Dark mode for the dashboard; mobile push notifications.", "notebook": "Team", "locked": false, "updatedAt": "2026-08-25T10:00:00Z" }
+  ],
+  "events": [
+    { "id": 7, "title": "Kickoff", "description": "Q4 kickoff for the whole team.", "startsAt": "2026-09-24T10:00:00Z", "region": "Varna", "public": false, "rsvps": { "going": 9, "maybe": 3, "notGoing": 1 } },
+    { "id": 8, "title": "Sprint retro", "description": "Retrospective of the September sprint.", "startsAt": "2026-09-25T13:00:00Z", "region": "Varna", "public": false, "rsvps": { "going": 6, "maybe": 0, "notGoing": 0 } },
+    { "id": 9, "title": "Есенен фестивал Варна", "description": "Двудневен фестивал на открито в Морската градина.", "startsAt": "2026-10-10T08:00:00Z", "region": "Varna", "public": true, "rsvps": { "going": 124, "maybe": 57, "notGoing": 8 } },
+    { "id": 10, "title": "Среща с доброволците", "description": "Инструктаж за доброволците преди фестивала.", "startsAt": "2026-10-03T15:00:00Z", "region": "Varna", "public": false, "rsvps": { "going": 12, "maybe": 4, "notGoing": 2 } },
+    { "id": 11, "title": "Website launch demo", "description": "Demo of the refreshed website for the client.", "startsAt": "2026-10-01T12:00:00Z", "region": "Sofia", "public": false, "rsvps": { "going": 5, "maybe": 1, "notGoing": 0 } }
+  ],
+  "notifications": [
+    { "id": 1, "kind": "task_assigned", "text": "Maria assigned you “Deployment pipeline”.", "createdAt": "2026-09-20T09:00:00Z", "read": false },
+    { "id": 2, "kind": "comment", "text": "Elena commented on “Набиране на доброволци”.", "createdAt": "2026-09-18T11:00:00Z", "read": true }
+  ],
+  "documents": [
+    {
+      "id": 1,
+      "filename": "payment-provider-contract.pdf",
+      "projectId": 1,
+      "language": "en",
+      "chunks": [
+        { "page": 1, "text": "Service agreement between the Client and the Payment Provider. Term: the agreement starts on signature and runs for twelve (12) months." },
+        { "page": 3, "text": "Termination. Either party may terminate this agreement with sixty (60) days' written notice. The Provider may terminate immediately in case of fraud or a breach of the card scheme rules." },
+        { "page": 4, "text": "Fees. A fee of 1.4% plus EUR 0.25 applies to each successful card transaction. Refunds are free of charge." },
+        { "page": 5, "text": "Sandbox access. The Provider issues sandbox API keys within five (5) business days of signature." }
+      ]
+    },
+    {
+      "id": 2,
+      "filename": "onboarding-spec.md",
+      "projectId": 2,
+      "language": "en",
+      "chunks": [
+        { "page": 1, "text": "Onboarding spec v2. Sign-up has three (3) steps: email, workspace name, invite teammates. No credit card is asked at sign-up." },
+        { "page": 2, "text": "The invite step can be skipped. A progress bar shows the current step. Every step works on a phone screen." }
+      ]
+    },
+    {
+      "id": 3,
+      "filename": "hosting-agreement.pdf",
+      "projectId": 2,
+      "language": "en",
+      "chunks": [
+        { "page": 1, "text": "Hosting agreement. The plan renews automatically every year on 1 November unless cancelled 30 days in advance." },
+        { "page": 2, "text": "Uptime commitment: 99.9% per calendar month. Service credits apply below that level." }
+      ]
+    },
+    {
+      "id": 4,
+      "filename": "политика-за-сигурност.docx",
+      "projectId": 3,
+      "language": "bg",
+      "chunks": [
+        { "page": 1, "text": "Политика за сигурност. Паролите са поне 12 знака и се сменят при съмнение за изтичане. Двуфакторната защита е задължителна за администраторите." },
+        { "page": 2, "text": "Достъпът до админ таблото се преглежда всяко тримесечие. Напусналите служители се премахват в рамките на един работен ден." }
+      ]
+    },
+    {
+      "id": 5,
+      "filename": "протокол-среща-фестивал.docx",
+      "projectId": 4,
+      "language": "bg",
+      "chunks": [
+        { "page": 1, "text": "Протокол от среща за Есенния фестивал, 15 септември. Решено: сцената е в Морската градина; концертът е в събота от 19:00." },
+        { "page": 2, "text": "Бюджетът за охрана е до 3 000 лв. Отговорник за доброволците е Елена, за програмата — Мартин." }
+      ]
+    }
+  ]
+}

@@ -17,8 +17,9 @@
  *
  * It runs `runA1Turn`, the same function the product runs — same system prompt,
  * same message order, same tool loop, same parser. Only the tools are stubbed:
- * they answer from a fixed fictional workspace, so a result depends on the model
- * and the prompt and not on whatever the dev database holds today.
+ * they answer from the sample workspace in `data/workspace.json` (see
+ * `workspace.ts`), so a result depends on the model and the prompt and not on
+ * whatever the dev database holds today.
  *
  * Not part of `pnpm test`: it costs one to several model calls per case. Run it
  * with `pnpm eval:live`. Each run writes a JSON and a Markdown report to
@@ -26,6 +27,7 @@
  *
  * Knobs, all optional:
  *   EVAL_REPEAT=3          run every case N times, to measure consistency
+ *   EVAL_SPLIT=test        only the frozen test set (or `dev`); unset runs both
  *   EVAL_FILTER=tasks.     only cases whose id starts with this
  *   EVAL_CONCURRENCY=2     cases in flight at once (free tiers rate-limit hard)
  *   EVAL_MIN_ROUTING=0.85  fail the run below this routing accuracy
@@ -44,17 +46,12 @@ vi.mock("~/server/security/rateLimit", () => ({
 // Every tool is stubbed below, so nothing may reach a real connection.
 vi.mock("~/server/db", () => ({ db: {} }));
 
-import type { TRPCContext } from "~/server/api/trpc";
-import type { A1ContextPack } from "~/server/llm/context/a1ContextBuilder";
 import { resolveLlmConfig } from "~/server/llm/core/providers";
 import { isLlmConfigured } from "~/server/llm/core/modelClient";
-import type { LoopTool } from "~/server/llm/core/toolLoop";
 import { runA1Turn } from "~/server/llm/orchestrator/a1Concierge";
-import { a1WorkspaceConciergeProfile } from "~/server/llm/profiles/a1WorkspaceConcierge";
-import { A1_READ_TOOLS } from "~/server/llm/tools/a1/readTools";
-import type { A1ReadToolName } from "~/server/llm/tools/a1/types";
 
 import { EVAL_CASES, type EvalCase, type TargetAgent } from "./cases";
+import { a1ContextPack, EVAL_USER_ID, FAKE_CTX, stubA1Registry } from "./workspace";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -65,116 +62,8 @@ const FILTER = process.env.EVAL_FILTER ?? "";
 const CONCURRENCY = Math.max(1, Number(process.env.EVAL_CONCURRENCY ?? 1));
 const MIN_ROUTING = Number(process.env.EVAL_MIN_ROUTING ?? 0.85);
 
-/** A Monday, fixed, so "this week" means the same thing on every run. */
-const NOW = "2026-09-21T09:00:00.000Z";
-const EVAL_USER_ID = "eval-user";
-
-// ---------------------------------------------------------------------------
-// The fictional workspace
-// ---------------------------------------------------------------------------
-
-const PROJECTS = [
-  { id: 1, title: "Project Alpha", status: "active" },
-  { id: 2, title: "Website", status: "active" },
-  { id: 3, title: "Internal Tools", status: "active" },
-];
-
-const MEMBERS = [
-  { userId: "u-maria", name: "Maria Petrova", role: "member" },
-  { userId: "u-martin", name: "Martin Ivanov", role: "member" },
-  { userId: "u-ivan", name: "Ivan Georgiev", role: "member" },
-  { userId: "u-peter", name: "Peter Dimitrov", role: "member" },
-  { userId: EVAL_USER_ID, name: "Eval User", role: "owner" },
-];
-
-const TASKS = [
-  { id: 42, projectId: 1, title: "Build the payments API", status: "blocked", assignee: "Ivan Georgiev", dueDate: "2026-09-18", blockedBy: [41] },
-  { id: 41, projectId: 1, title: "Agree the payment provider contract", status: "in_progress", assignee: "Maria Petrova", dueDate: "2026-09-17" },
-  { id: 43, projectId: 1, title: "Deployment pipeline", status: "todo", assignee: "Eval User", dueDate: "2026-09-23" },
-  { id: 44, projectId: 2, title: "Onboarding redesign", status: "todo", assignee: "Eval User", dueDate: "2026-09-25" },
-  { id: 45, projectId: 2, title: "Onboarding redesign (copy)", status: "todo", assignee: null, dueDate: null },
-];
-
-/**
- * What each stubbed tool returns.
- *
- * Deliberately plausible rather than exhaustive: the eval scores routing and
- * tool choice, not the prose of the answer, so a tool only has to give the
- * model enough to answer instead of calling it again. Anything unlisted
- * returns an empty result.
- */
-const FIXTURES: Partial<Record<A1ReadToolName, (input: Record<string, unknown>) => unknown>> = {
-  getSessionContext: () => ({ userId: EVAL_USER_ID, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 }),
-  listProjects: () => PROJECTS,
-  listOrganizations: () => [{ id: 1, name: "Design", role: "owner", memberCount: MEMBERS.length }],
-  listOrgMembers: () => MEMBERS,
-  getProjectDetail: (i) => ({ ...(PROJECTS.find((p) => p.id === i.projectId) ?? PROJECTS[0]), collaborators: MEMBERS.slice(0, 3) }),
-  getProjectHealth: (i) => ({ projectId: i.projectId ?? 1, completionRate: 0.62, overdue: 3, blocked: 1, risks: ["Payments API blocked on the provider contract"] }),
-  listProjectCollaborators: () => MEMBERS.map((m) => ({ ...m, canEdit: m.role !== "member" || m.name === "Maria Petrova" })),
-  listTasks: (i) => TASKS.filter((t) => i.projectId === undefined || t.projectId === i.projectId),
-  getTaskDetail: (i) => TASKS.find((t) => t.id === i.taskId) ?? TASKS[0],
-  listTaskComments: () => [{ author: "Maria Petrova", body: "Waiting on the signed contract.", createdAt: "2026-09-19T14:00:00Z" }],
-  getTaskActivity: () => [{ at: "2026-09-21T08:00:00Z", by: "Ivan Georgiev", change: "status: in_progress → blocked" }],
-  getTaskDependencies: () => ({ blockedBy: [TASKS[1]], blocks: [] }),
-  listMyWork: () => TASKS.filter((t) => t.assignee === "Eval User"),
-  getWorkloadByAssignee: () => [
-    { assignee: "Ivan Georgiev", open: 14, overdue: 5 },
-    { assignee: "Maria Petrova", open: 6, overdue: 0 },
-  ],
-  getCalendarRange: () => ({ tasks: TASKS.filter((t) => t.dueDate), events: [{ title: "Kickoff", startsAt: "2026-09-24T10:00:00Z" }] }),
-  listEventsPublic: () => [{ id: 7, title: "Kickoff", startsAt: "2026-09-24T10:00:00Z", region: "Varna" }],
-  listEventRsvps: () => ({ eventId: 7, going: 12, maybe: 3, notGoing: 1 }),
-  listNotesMetadata: () => [{ id: 3, title: "Payment flow risks", updatedAt: "2026-09-15T10:00:00Z" }],
-  listNotifications: () => [],
-  searchWorkspace: () => [
-    { kind: "task", id: 44, title: "Onboarding redesign", snippet: "Discussed in the Website project" },
-    { kind: "note", id: 3, title: "Payment flow risks", snippet: "Provider contract is the blocker" },
-  ],
-  searchDocuments: () => [],
-  rememberFact: (i) => ({ stored: true, key: i.key ?? "fact" }),
-  forgetFact: () => ({ removed: true }),
-  listReminders: () => [],
-  scheduleReminder: () => ({ reminderId: 1, fireAt: "2026-09-25T09:00:00Z" }),
-  cancelReminder: () => ({ cancelled: true }),
-};
-
-/**
- * Stubs with the real input schemas.
- *
- * The arguments are still validated by each tool's own Zod schema, so a model
- * that calls the right tool with the wrong arguments is scored as it would be
- * in production: the call fails and the model has to recover.
- */
-function stubRegistry(calls: string[]): Record<string, LoopTool> {
-  const registry: Record<string, LoopTool> = {};
-  for (const name of a1WorkspaceConciergeProfile.draftToolAllowlist) {
-    registry[name] = {
-      name,
-      inputSchema: A1_READ_TOOLS[name].inputSchema,
-      execute: async (_ctx, input: never) => {
-        calls.push(name);
-        return FIXTURES[name]?.(input as Record<string, unknown>) ?? [];
-      },
-    };
-  }
-  return registry;
-}
-
-function contextFor(testCase: EvalCase): A1ContextPack {
-  return {
-    session: { userId: EVAL_USER_ID, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 },
-    projects: PROJECTS,
-    scopedProjectId: testCase.live?.scopedProjectId ?? null,
-    locale: "en",
-    memory: [],
-    now: NOW,
-  };
-}
-
-const FAKE_CTX = {
-  session: { user: { id: EVAL_USER_ID } },
-  db: {},
-} as unknown as TRPCContext;
+/** `dev`, `test`, or unset for both. The thesis result is the `test` run. */
+const SPLIT = process.env.EVAL_SPLIT ?? "";
 
 // ---------------------------------------------------------------------------
 // One run of one case
@@ -183,6 +72,8 @@ const FAKE_CTX = {
 interface CaseRun {
   id: string;
   category: string;
+  lang: EvalCase["lang"];
+  split: EvalCase["split"];
   nonEnglish: boolean;
   routed: boolean;
   schemaFirstPass: boolean;
@@ -209,9 +100,11 @@ async function runCase(testCase: EvalCase): Promise<CaseRun> {
   const expectedAgents: readonly TargetAgent[] = testCase.expect.agents ?? [];
   const base = {
     id: testCase.id,
-    category: testCase.id.split(".")[0] ?? "other",
-    // Anything outside ASCII: Cyrillic, accented Latin, Japanese.
-    nonEnglish: /[^\x00-\x7F]/.test(testCase.message),
+    // Test ids carry a `test.` prefix; the category is the part after it.
+    category: testCase.id.replace(/^test\./, "").split(".")[0] ?? "other",
+    lang: testCase.lang,
+    split: testCase.split,
+    nonEnglish: testCase.lang !== "en",
     expected: describeRoute(testCase.expect.intent, expectedAgents),
   };
 
@@ -220,15 +113,23 @@ async function runCase(testCase: EvalCase): Promise<CaseRun> {
     const { loop, parsed } = await runA1Turn({
       ctx: FAKE_CTX,
       userId: EVAL_USER_ID,
-      contextPack: contextFor(testCase),
+      // A Bulgarian user's saved interface language is Bulgarian.
+      contextPack: a1ContextPack({
+        scopedProjectId: testCase.live?.scopedProjectId,
+        locale: testCase.lang === "bg" ? "bg" : "en",
+      }),
       message: testCase.message,
       conversationHistory: testCase.live?.history,
-      registry: stubRegistry(calls),
+      registry: stubA1Registry(calls),
     });
     const latencyMs = Date.now() - startedAt;
 
     const required = testCase.expect.toolsUsed;
-    const toolsOk = required ? required.every((t) => calls.includes(t)) : null;
+    const forbidden = testCase.expect.toolsForbidden;
+    const toolsOk =
+      required === undefined && forbidden === undefined
+        ? null
+        : (required ?? []).every((t) => calls.includes(t)) && !(forbidden ?? []).some((t) => calls.includes(t));
     const toolCallsValid = loop.toolCallsMade.filter((c) => c.ok).length;
     const common = {
       ...base,
@@ -271,7 +172,7 @@ async function runCase(testCase: EvalCase): Promise<CaseRun> {
       routed: false,
       schemaFirstPass: false,
       schemaFinal: false,
-      toolsOk: testCase.expect.toolsUsed ? false : null,
+      toolsOk: testCase.expect.toolsUsed || testCase.expect.toolsForbidden ? false : null,
       toolCalls: 0,
       toolCallsValid: 0,
       latencyMs: Date.now() - startedAt,
@@ -350,6 +251,9 @@ function summarize(runs: CaseRun[]) {
     toolSelection: rate(runs, (r) => r.toolsOk),
     toolArgValidity: { hit: toolCallsValid, of: toolCalls, pct: toolCalls ? toolCallsValid / toolCalls : 0 },
     english: rate(runs.filter((r) => !r.nonEnglish), (r) => r.routed),
+    bulgarian: rate(runs.filter((r) => r.lang === "bg"), (r) => r.routed),
+    toolSelectionEnglish: rate(runs.filter((r) => r.lang === "en"), (r) => r.toolsOk),
+    toolSelectionBulgarian: rate(runs.filter((r) => r.lang === "bg"), (r) => r.toolsOk),
     nonEnglish: rate(runs.filter((r) => r.nonEnglish), (r) => r.routed),
     byCategory,
     consistency: { hit: consistent, of: ids.length, pct: ids.length ? consistent / ids.length : 0 },
@@ -367,7 +271,7 @@ function markdownReport(meta: Record<string, unknown>, s: ReturnType<typeof summ
   return [
     `# A1 routing eval — ${String(meta.date)}`,
     "",
-    `Model chain: \`${String(meta.models)}\` · cases: ${String(meta.cases)} · repeats: ${String(meta.repeat)}${FILTER ? ` · filter: \`${FILTER}\`` : ""}`,
+    `Model chain: \`${String(meta.models)}\` · cases: ${String(meta.cases)} · repeats: ${String(meta.repeat)}${SPLIT ? ` · split: \`${SPLIT}\`` : ""}${FILTER ? ` · filter: \`${FILTER}\`` : ""}`,
     "",
     "| Metric | Result |",
     "|---|---|",
@@ -377,7 +281,9 @@ function markdownReport(meta: Record<string, unknown>, s: ReturnType<typeof summ
     `| Tool selection | ${pct(s.toolSelection)} |`,
     `| Tool argument validity | ${pct(s.toolArgValidity)} |`,
     `| Routing, English | ${pct(s.english)} |`,
-    `| Routing, other languages | ${pct(s.nonEnglish)} |`,
+    `| Routing, Bulgarian | ${pct(s.bulgarian)} |`,
+    `| Routing, not English (Bulgarian and others) | ${pct(s.nonEnglish)} |`,
+    `| Tool selection, English / Bulgarian | ${pct(s.toolSelectionEnglish)} / ${pct(s.toolSelectionBulgarian)} |`,
     ...(REPEAT > 1 ? [`| Consistent across repeats | ${pct(s.consistency)} |`] : []),
     `| Latency p50 / p95 | ${String(s.latencyMs.p50)} ms / ${String(s.latencyMs.p95)} ms |`,
     `| Tokens per case (avg) | ${String(s.avgTokens)} |`,
@@ -408,8 +314,8 @@ function markdownReport(meta: Record<string, unknown>, s: ReturnType<typeof summ
 
 describe.skipIf(!isLlmConfigured())("A1 routing eval (live model)", () => {
   it("routes the golden set correctly", async () => {
-    const cases = EVAL_CASES.filter((c) => c.id.startsWith(FILTER));
-    expect(cases.length, `no case id starts with "${FILTER}"`).toBeGreaterThan(0);
+    const cases = EVAL_CASES.filter((c) => c.id.startsWith(FILTER) && (SPLIT === "" || c.split === SPLIT));
+    expect(cases.length, `no ${SPLIT || "dev or test"} case id starts with "${FILTER}"`).toBeGreaterThan(0);
 
     const models = resolveLlmConfig(process.env).models.join(" → ");
     const date = new Date().toISOString().slice(0, 10);
@@ -419,7 +325,8 @@ describe.skipIf(!isLlmConfigured())("A1 routing eval (live model)", () => {
     const slug = (resolveLlmConfig(process.env).models[0] ?? "model").replace(/[^a-z0-9.-]+/gi, "-");
     // A filtered run is a probe, not a result: it must not overwrite the full
     // report for the same day and model.
-    const suffix = FILTER ? `-only-${FILTER.replace(/[^a-z0-9-]+/gi, "-")}` : "";
+    const suffix =
+      (SPLIT ? `-${SPLIT}` : "") + (FILTER ? `-only-${FILTER.replace(/[^a-z0-9-]+/gi, "-")}` : "");
     const base = path.join(dir, `a1-routing-${date}-${slug}${suffix}`);
     const write = (runs: CaseRun[]) => {
       const summary = summarize(runs);
@@ -429,6 +336,7 @@ describe.skipIf(!isLlmConfigured())("A1 routing eval (live model)", () => {
         models,
         cases: cases.length,
         repeat: REPEAT,
+        split: SPLIT || null,
         filter: FILTER || null,
         completed: `${String(runs.length)}/${String(total)}`,
       };
