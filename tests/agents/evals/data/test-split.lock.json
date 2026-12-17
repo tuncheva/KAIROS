@@ -1,0 +1,6 @@
+{
+  "frozenOn": "2026-12-17",
+  "cases": 40,
+  "sha256": "f82c60a49e17ef0ea30981617e9a63f445854008a0cb898d562609df4b8f350e",
+  "note": "Hash of the test set in testCases.ts. Change it only together with a protocol note saying why; earlier test-set results stop being comparable."
+}
