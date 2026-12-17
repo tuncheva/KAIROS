@@ -13,7 +13,10 @@ import {
   type EventsPublisherApplyOutput,
 } from "~/server/llm/schemas/a4EventsPublisherSchemas";
 
-import { buildA4Context } from "~/server/llm/context/a4ContextBuilder";
+import {
+  buildA4Context,
+  type A4ContextPack,
+} from "~/server/llm/context/a4ContextBuilder";
 
 import { getA4SystemPrompt } from "~/server/llm/prompts/a4Prompts";
 import { completeJson } from "~/server/llm/core/jsonRepair";
@@ -85,6 +88,42 @@ function hashPlan(plan: EventsPublisherDraft): string {
   return computePlanHash(rest);
 }
 
+/**
+ * The messages A4 drafts from, in order: system prompt, reply language, the
+ * concierge's handoff details, the request.
+ *
+ * Split from the draft function so the evaluation sends exactly these messages
+ * over a context pack built from the sample workspace, instead of a copy that
+ * could drift from what the product sends.
+ */
+export function a4DraftMessages(
+  contextPack: A4ContextPack,
+  input: {
+    message: string;
+    originalMessage?: string;
+    handoffContext?: Record<string, unknown>;
+  },
+) {
+  return [
+    {
+      role: "system" as const,
+      content: getA4SystemPrompt(
+        contextPack,
+        input.originalMessage,
+        input.message,
+      ),
+    },
+    ...replyLanguageMessages({
+      locale: contextPack.locale,
+      fixed: fixedReplyLanguage(contextPack.agentSettings),
+      message: input.message,
+      originalMessage: input.originalMessage,
+    }),
+    ...handoffContextMessages(input.handoffContext),
+    { role: "user" as const, content: input.message },
+  ];
+}
+
 export const a4EventsPublisher = {
   async eventsPublisherDraft(input: {
     ctx: TRPCContext;
@@ -100,24 +139,8 @@ export const a4EventsPublisher = {
     const draftId = createDraftId();
 
     const contextPack = await buildA4Context({ ctx: input.ctx });
-    const systemPrompt = getA4SystemPrompt(
-      contextPack,
-      input.originalMessage,
-      input.message,
-    );
-
     const parseResult = await completeJson({
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...replyLanguageMessages({
-          locale: contextPack.locale,
-          fixed: fixedReplyLanguage(contextPack.agentSettings),
-          message: input.message,
-          originalMessage: input.originalMessage,
-        }),
-        ...handoffContextMessages(input.handoffContext),
-        { role: "user", content: input.message },
-      ],
+      messages: a4DraftMessages(contextPack, input),
       schema: EventsPublisherDraftSchema,
       temperature: 0.2,
       purpose: "a4.draft",

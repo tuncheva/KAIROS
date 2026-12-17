@@ -25,7 +25,10 @@ import {
   projects,
   users,
 } from "~/server/db/schema";
-import { buildA6Context } from "~/server/llm/context/a6ContextBuilder";
+import {
+  buildA6Context,
+  type A6ContextPack,
+} from "~/server/llm/context/a6ContextBuilder";
 import { completeJson } from "~/server/llm/core/jsonRepair";
 import { getA6SystemPrompt } from "~/server/llm/prompts/a6Prompts";
 import { handoffContextMessages } from "~/server/llm/prompts/handoffContext";
@@ -93,6 +96,42 @@ const OFF_PATTERN_WARNING: LocalizedText = {
   fr: "« {name} » ne suit pas le modèle de nom de cet espace de travail « {pattern} ».",
 };
 
+/**
+ * The messages A6 drafts from, in order: system prompt, reply language, the
+ * concierge's handoff details, the request.
+ *
+ * Split from the draft function so the evaluation sends exactly these messages
+ * over a context pack built from the sample workspace, instead of a copy that
+ * could drift from what the product sends.
+ */
+export function a6DraftMessages(
+  contextPack: A6ContextPack,
+  input: {
+    message: string;
+    originalMessage?: string;
+    handoffContext?: Record<string, unknown>;
+  },
+) {
+  return [
+    {
+      role: "system" as const,
+      content: getA6SystemPrompt(
+        contextPack,
+        input.originalMessage,
+        input.message,
+      ),
+    },
+    ...replyLanguageMessages({
+      locale: contextPack.locale,
+      fixed: fixedReplyLanguage(contextPack.agentSettings),
+      message: input.message,
+      originalMessage: input.originalMessage,
+    }),
+    ...handoffContextMessages(input.handoffContext),
+    { role: "user" as const, content: input.message },
+  ];
+}
+
 export const a6ProjectManager = {
   async projectManagerDraft(input: {
     ctx: TRPCContext;
@@ -133,24 +172,8 @@ export const a6ProjectManager = {
       return { draftId, plan: stored };
     }
 
-    const systemPrompt = getA6SystemPrompt(
-      contextPack,
-      input.originalMessage,
-      input.message,
-    );
-
     const parseResult = await completeJson({
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...replyLanguageMessages({
-          locale: contextPack.locale,
-          fixed: fixedReplyLanguage(contextPack.agentSettings),
-          message: input.message,
-          originalMessage: input.originalMessage,
-        }),
-        ...handoffContextMessages(input.handoffContext),
-        { role: "user", content: input.message },
-      ],
+      messages: a6DraftMessages(contextPack, input),
       schema: ProjectManagerDraftSchema,
       temperature: 0.2,
       purpose: "a6.draft",

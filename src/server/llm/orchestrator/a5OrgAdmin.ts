@@ -31,7 +31,10 @@ import {
   organizationMembers,
   users,
 } from "~/server/db/schema";
-import { buildA5Context } from "~/server/llm/context/a5ContextBuilder";
+import {
+  buildA5Context,
+  type A5ContextPack,
+} from "~/server/llm/context/a5ContextBuilder";
 import { completeJson } from "~/server/llm/core/jsonRepair";
 import { getA5SystemPrompt } from "~/server/llm/prompts/a5Prompts";
 import { handoffContextMessages } from "~/server/llm/prompts/handoffContext";
@@ -153,6 +156,42 @@ const NO_ADMIN_RIGHTS_SUMMARY: LocalizedText = {
   bg: "Нямате права да управлявате членството в нито една от вашите организации, затова тук няма какво да променя. Администратор на организацията може да ви ги даде.",
 };
 
+/**
+ * The messages A5 drafts from, in order: system prompt, reply language, the
+ * concierge's handoff details, the request.
+ *
+ * Split from the draft function so the evaluation sends exactly these messages
+ * over a context pack built from the sample workspace, instead of a copy that
+ * could drift from what the product sends.
+ */
+export function a5DraftMessages(
+  contextPack: A5ContextPack,
+  input: {
+    message: string;
+    originalMessage?: string;
+    handoffContext?: Record<string, unknown>;
+  },
+) {
+  return [
+    {
+      role: "system" as const,
+      content: getA5SystemPrompt(
+        contextPack,
+        input.originalMessage,
+        input.message,
+      ),
+    },
+    ...replyLanguageMessages({
+      locale: contextPack.locale,
+      fixed: fixedReplyLanguage(contextPack.agentSettings),
+      message: input.message,
+      originalMessage: input.originalMessage,
+    }),
+    ...handoffContextMessages(input.handoffContext),
+    { role: "user" as const, content: input.message },
+  ];
+}
+
 export const a5OrgAdmin = {
   async orgAdminDraft(input: {
     ctx: TRPCContext;
@@ -200,24 +239,8 @@ export const a5OrgAdmin = {
       return { draftId, plan: stored };
     }
 
-    const systemPrompt = getA5SystemPrompt(
-      contextPack,
-      input.originalMessage,
-      input.message,
-    );
-
     const parseResult = await completeJson({
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...replyLanguageMessages({
-          locale: contextPack.locale,
-          fixed: fixedReplyLanguage(contextPack.agentSettings),
-          message: input.message,
-          originalMessage: input.originalMessage,
-        }),
-        ...handoffContextMessages(input.handoffContext),
-        { role: "user", content: input.message },
-      ],
+      messages: a5DraftMessages(contextPack, input),
       schema: OrgAdminDraftSchema,
       temperature: 0.2,
       purpose: "a5.draft",

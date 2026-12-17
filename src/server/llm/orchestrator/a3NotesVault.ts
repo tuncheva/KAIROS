@@ -15,7 +15,10 @@ import {
   type NotesVaultApplyOutput,
 } from "~/server/llm/schemas/a3NotesVaultSchemas";
 
-import { buildA3Context } from "~/server/llm/context/a3ContextBuilder";
+import {
+  buildA3Context,
+  type NotesVaultContextPack,
+} from "~/server/llm/context/a3ContextBuilder";
 
 import { getA3SystemPrompt } from "~/server/llm/prompts/a3Prompts";
 
@@ -39,6 +42,42 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
 } from "./shared";
+/**
+ * The messages A3 drafts from, in order: system prompt, reply language, the
+ * concierge's handoff details, the request.
+ *
+ * Split from the draft function so the evaluation sends exactly these messages
+ * over a context pack built from the sample workspace, instead of a copy that
+ * could drift from what the product sends.
+ */
+export function a3DraftMessages(
+  contextPack: NotesVaultContextPack,
+  input: {
+    message: string;
+    originalMessage?: string;
+    handoffContext?: Record<string, unknown>;
+  },
+) {
+  return [
+    {
+      role: "system" as const,
+      content: getA3SystemPrompt(
+        contextPack,
+        input.originalMessage,
+        input.message,
+      ),
+    },
+    ...replyLanguageMessages({
+      locale: contextPack.locale,
+      fixed: fixedReplyLanguage(contextPack.agentSettings),
+      message: input.message,
+      originalMessage: input.originalMessage,
+    }),
+    ...handoffContextMessages(input.handoffContext),
+    { role: "user" as const, content: input.message },
+  ];
+}
+
 export const a3NotesVault = {
   async notesVaultDraft(input: {
     ctx: TRPCContext;
@@ -58,24 +97,8 @@ export const a3NotesVault = {
       handoffContext: input.handoffContext,
     });
 
-    const systemPrompt = getA3SystemPrompt(
-      contextPack,
-      input.originalMessage,
-      input.message,
-    );
-
     const parseResult = await completeJson({
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...replyLanguageMessages({
-          locale: contextPack.locale,
-          fixed: fixedReplyLanguage(contextPack.agentSettings),
-          message: input.message,
-          originalMessage: input.originalMessage,
-        }),
-        ...handoffContextMessages(input.handoffContext),
-        { role: "user", content: input.message },
-      ],
+      messages: a3DraftMessages(contextPack, input),
       schema: NotesVaultDraftSchema,
       temperature: 0.2,
       purpose: "a3.draft",

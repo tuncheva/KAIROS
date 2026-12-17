@@ -20,7 +20,20 @@
  */
 
 import type { TRPCContext } from "~/server/api/trpc";
+import { flagsForRole } from "~/lib/permissions";
 import type { A1ContextPack } from "~/server/llm/context/a1ContextBuilder";
+import type { A2ContextPack } from "~/server/llm/context/a2ContextBuilder";
+import type { NotesVaultContextPack } from "~/server/llm/context/a3ContextBuilder";
+import type { A4ContextPack } from "~/server/llm/context/a4ContextBuilder";
+import type { A5ContextPack } from "~/server/llm/context/a5ContextBuilder";
+import type { A6ContextPack } from "~/server/llm/context/a6ContextBuilder";
+import {
+  summarizeWorkload,
+  type AssigneeWorkload,
+  type WorkloadActivityRow,
+  type WorkloadTaskRow,
+} from "~/server/llm/context/assigneeWorkload";
+import type { SupportedLocale } from "~/server/llm/locale";
 import type { LoopTool } from "~/server/llm/core/toolLoop";
 import { a1WorkspaceConciergeProfile } from "~/server/llm/profiles/a1WorkspaceConcierge";
 import { A1_READ_TOOLS } from "~/server/llm/tools/a1/readTools";
@@ -546,6 +559,246 @@ export function a1ContextPack(
       status,
     })),
     scopedProjectId: options.scopedProjectId ?? null,
+    locale: options.locale ?? "en",
+    memory: [],
+    now: EVAL_NOW,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The specialists' context packs
+// ---------------------------------------------------------------------------
+//
+// What each specialist would load from the database for `eval-user`, built
+// from the same data. The eval sends them through the product's own message
+// builders (`a2DraftMessages` … `a6DraftMessages`), so only the source of the
+// facts differs from production. Simplifications, all in the user's favour and
+// the same for both modes: the user created every project and every event, has
+// no saved memory, and uses the default agent settings.
+
+/**
+ * Workload rows the way `loadAssigneeWorkload` queries them, from the data,
+ * shaped by the product's own `summarizeWorkload`. The sample has no
+ * completion dates, so nothing counts as completed in the last 14 days.
+ */
+function workloadFor(
+  candidates: Array<{ id: string; name: string | null }>,
+  projectId: number,
+): AssigneeWorkload[] {
+  const weekEnd = addDays(TODAY, 7);
+  const since = addDays(TODAY, -14);
+  const taskRows: WorkloadTaskRow[] = [];
+  for (const c of candidates) {
+    for (const p of WORKSPACE.projects) {
+      const open = WORKSPACE.tasks.filter(
+        (t) => t.assigneeId === c.id && t.projectId === p.id && isOpen(t),
+      );
+      if (open.length === 0) continue;
+      taskRows.push({
+        assignedToId: c.id,
+        projectId: p.id,
+        open: open.length,
+        inProgress: open.filter((t) => t.status === "in_progress").length,
+        overdue: open.filter(isOverdue).length,
+        dueThisWeek: open.filter(
+          (t) =>
+            t.dueDate !== null && t.dueDate >= TODAY && t.dueDate <= weekEnd,
+        ).length,
+        highPriorityOpen: open.filter(
+          (t) => t.priority === "high" || t.priority === "urgent",
+        ).length,
+        completedRecently: 0,
+      });
+    }
+  }
+  const activityRows: WorkloadActivityRow[] = candidates.map((c) => {
+    const times = [
+      ...WORKSPACE.taskActivity.filter((a) => a.byId === c.id).map((a) => a.at),
+      ...WORKSPACE.taskComments
+        .filter((m) => m.authorId === c.id)
+        .map((m) => m.createdAt),
+    ].filter((at) => at >= since);
+    const last = times.sort().at(-1);
+    return {
+      userId: c.id,
+      actions: times.length,
+      lastActiveAt: last === undefined ? null : new Date(last),
+    };
+  });
+  return summarizeWorkload({
+    candidates,
+    taskRows,
+    activityRows,
+    currentProjectId: projectId,
+    visibleTitleById: new Map(WORKSPACE.projects.map((p) => [p.id, p.title])),
+  });
+}
+
+/** The projects A2 may match a handed-off project name against. */
+export async function evalProjects(): Promise<
+  Array<{ id: number; title: string }>
+> {
+  return WORKSPACE.projects.map(({ id, title }) => ({ id, title }));
+}
+
+/**
+ * A2's pack: one project's tasks, collaborators and workload when a project is
+ * known, otherwise the list of projects to choose from (as `buildA2Context`
+ * does without an org scope).
+ */
+export function a2ContextPack(options: {
+  projectId?: number;
+  handoffContext?: Record<string, unknown>;
+  locale?: SupportedLocale;
+}): A2ContextPack {
+  const base = {
+    session: { userId: EVAL_USER_ID },
+    handoffContext: options.handoffContext,
+    locale: options.locale ?? "en",
+    memory: [],
+  };
+  const project = WORKSPACE.projects.find((p) => p.id === options.projectId);
+  if (!project) {
+    return {
+      ...base,
+      scope: {},
+      collaborators: [],
+      existingTasks: [],
+      availableProjects: WORKSPACE.projects.map(({ id, title }) => ({
+        id,
+        title,
+      })),
+    };
+  }
+  const collaborators = project.collaborators.map((c) => ({
+    id: c.userId,
+    name: memberName(c.userId),
+  }));
+  return {
+    ...base,
+    scope: { projectId: project.id },
+    project: {
+      id: project.id,
+      title: project.title,
+      description: project.description,
+      createdById: EVAL_USER_ID,
+    },
+    collaborators,
+    existingTasks: WORKSPACE.tasks
+      .filter((t) => t.projectId === project.id)
+      .map((t, orderIndex) => ({
+        id: t.id,
+        title: t.title,
+        description: null,
+        status: t.status,
+        priority: t.priority,
+        assignedToId: t.assigneeId,
+        orderIndex,
+        dueDate: t.dueDate === null ? null : new Date(`${t.dueDate}T12:00:00Z`),
+      })),
+    assigneeWorkload: workloadFor(collaborators, project.id),
+  };
+}
+
+/** A3's pack: every note; a locked note without its content. */
+export function a3ContextPack(
+  options: { locale?: SupportedLocale } = {},
+): NotesVaultContextPack {
+  return {
+    userId: EVAL_USER_ID,
+    notes: WORKSPACE.notes.map((n) => ({
+      id: n.id,
+      createdAt: n.updatedAt,
+      shareStatus: "private",
+      isLocked: n.locked,
+      ...(n.locked ? {} : { unlockedContent: `${n.title}\n\n${n.content}` }),
+    })),
+    locale: options.locale ?? "en",
+    memory: [],
+  };
+}
+
+/** A4's pack: the event feed, no calendar connected. */
+export function a4ContextPack(
+  options: { locale?: SupportedLocale } = {},
+): A4ContextPack {
+  return {
+    userId: EVAL_USER_ID,
+    events: WORKSPACE.events.map((e) => ({
+      id: e.id,
+      title: e.title,
+      description: e.description,
+      eventDate: e.startsAt,
+      region: e.region.toLowerCase(),
+      imageUrl: null,
+      enableRsvp: e.public,
+      likeCount: 0,
+      commentCount: 0,
+      isOwner: true,
+      authorName: WORKSPACE.user.name,
+      createdAt: addDays(TODAY, -14),
+    })),
+    locale: options.locale ?? "en",
+    memory: [],
+    calendar: null,
+  };
+}
+
+/** A5's pack: the one organization, where the user is an admin. */
+export function a5ContextPack(
+  options: { locale?: SupportedLocale } = {},
+): A5ContextPack {
+  const members = WORKSPACE.members.map((m) => ({
+    userId: m.userId,
+    name: m.name,
+    email: m.email,
+    role: m.role,
+    isSelf: m.userId === EVAL_USER_ID,
+    flags: flagsForRole(m.role),
+  }));
+  const me = members.find((m) => m.isSelf)!;
+  return {
+    userId: EVAL_USER_ID,
+    organizations: [
+      {
+        id: WORKSPACE.organization.id,
+        name: WORKSPACE.organization.name,
+        myRole: me.role,
+        myFlags: me.flags,
+        members,
+        adminCount: members.filter((m) => m.role === "admin").length,
+      },
+    ],
+    locale: options.locale ?? "en",
+    memory: [],
+    now: EVAL_NOW,
+  };
+}
+
+/** A6's pack: every project, inside the one organization. */
+export function a6ContextPack(
+  options: { locale?: SupportedLocale } = {},
+): A6ContextPack {
+  const me = flagsForRole(
+    WORKSPACE.members.find((m) => m.userId === EVAL_USER_ID)!.role,
+  );
+  return {
+    userId: EVAL_USER_ID,
+    projects: WORKSPACE.projects.map((p) => ({
+      id: p.id,
+      title: p.title,
+      description: p.description,
+      status: p.status,
+      organizationId: WORKSPACE.organization.id,
+    })),
+    orgMemberships: [
+      {
+        orgId: WORKSPACE.organization.id,
+        canCreateProjects: me.canCreateProjects,
+        canEditProjects: me.canEditProjects,
+        canDeleteTasks: me.canDeleteTasks,
+      },
+    ],
     locale: options.locale ?? "en",
     memory: [],
     now: EVAL_NOW,

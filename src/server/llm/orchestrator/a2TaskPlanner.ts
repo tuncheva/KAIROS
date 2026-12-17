@@ -25,7 +25,10 @@ import {
   type TaskPlanDraft,
 } from "~/server/llm/schemas/a2TaskPlannerSchemas";
 
-import { buildA2Context } from "~/server/llm/context/a2ContextBuilder";
+import {
+  buildA2Context,
+  type A2ContextPack,
+} from "~/server/llm/context/a2ContextBuilder";
 
 import { getA2SystemPrompt } from "~/server/llm/prompts/a2Prompts";
 
@@ -239,6 +242,128 @@ const NEEDS_PROJECT_QUESTION: LocalizedText = {
   bg: "В кой проект да добавя тези задачи? Моля, укажете името на проекта.",
 };
 
+/**
+ * Which project a task plan is for: the page's scope, else the id A1 put in the
+ * handoff, else a project whose title matches the name A1 put there (exact
+ * first, then either containing the other). An ambiguous or unknown name leaves
+ * the project open and says so in the handoff context, so A2 asks the user.
+ *
+ * `loadProjects` is only called when a name has to be matched. The evaluation
+ * passes the sample workspace's projects; the product passes A1's
+ * `listProjects`, so the two agents share one definition of visibility.
+ */
+export async function resolveA2Project(input: {
+  scopeProjectId?: number;
+  handoffContext?: Record<string, unknown>;
+  loadProjects: () => Promise<Array<{ id: number; title: string }>>;
+}): Promise<{
+  projectId: number | undefined;
+  handoffContext: Record<string, unknown> | undefined;
+}> {
+  const hc = input.handoffContext ?? {};
+  const requestedNameRaw = hc.projectName;
+  const requestedName =
+    typeof requestedNameRaw === "string" ? requestedNameRaw.trim() : "";
+
+  let projectId: number | undefined = input.scopeProjectId;
+  let handoffContext = input.handoffContext;
+
+  // A1 may include projectId directly in the handoff context
+  if (!projectId && typeof hc.projectId === "number") {
+    projectId = hc.projectId;
+  }
+  if (!projectId && typeof hc.projectId === "string") {
+    const parsed = parseInt(hc.projectId, 10);
+    if (!isNaN(parsed) && parsed > 0) projectId = parsed;
+  }
+
+  if (!projectId && requestedName) {
+    const userProjects = await input.loadProjects();
+
+    const norm = (s: string) => s.trim().toLowerCase();
+    // Exact match first
+    let matches = userProjects.filter(
+      (p) => norm(p.title) === norm(requestedName),
+    );
+    // Fallback: partial/includes match (e.g. "Test" matches "Test project")
+    if (matches.length === 0) {
+      matches = userProjects.filter(
+        (p) =>
+          norm(p.title).includes(norm(requestedName)) ||
+          norm(requestedName).includes(norm(p.title)),
+      );
+    }
+
+    if (matches.length === 1) {
+      projectId = matches[0]!.id;
+    } else if (matches.length > 1) {
+      // Ambiguous title; let A2 ask a clarifying question.
+      projectId = undefined;
+      handoffContext = {
+        ...(handoffContext ?? {}),
+        projectNameAmbiguous: true,
+        projectNameCandidates: matches.map((m) => ({
+          id: m.id,
+          title: m.title,
+        })),
+      };
+    } else {
+      // Not found; let A2 ask for a valid project name.
+      handoffContext = {
+        ...(handoffContext ?? {}),
+        projectNameNotFound: true,
+        projectName: requestedName,
+      };
+    }
+  }
+
+  return { projectId, handoffContext };
+}
+
+/**
+ * The messages A2 drafts from, in order: system prompt, the plan being refined
+ * (if any), reply language, the request. A2 reads the concierge's handoff
+ * details from its context pack, not from a separate message.
+ *
+ * Split from the draft function so the evaluation sends exactly these messages
+ * over a context pack built from the sample workspace, instead of a copy that
+ * could drift from what the product sends.
+ */
+export function a2DraftMessages(
+  contextPack: A2ContextPack,
+  input: {
+    message: string;
+    originalMessage?: string;
+    priorPlanJson?: string | null;
+  },
+) {
+  return [
+    {
+      role: "system" as const,
+      content: getA2SystemPrompt(
+        contextPack,
+        input.originalMessage,
+        input.message,
+      ),
+    },
+    ...(input.priorPlanJson
+      ? [
+          {
+            role: "system" as const,
+            content: `The user is refining this existing plan. Return the COMPLETE revised plan — every item they did not ask you to change must survive unchanged, with the same wording. Do not start over.\n\n${input.priorPlanJson}`,
+          },
+        ]
+      : []),
+    ...replyLanguageMessages({
+      locale: contextPack.locale,
+      fixed: fixedReplyLanguage(contextPack.agentSettings),
+      message: input.message,
+      originalMessage: input.originalMessage,
+    }),
+    { role: "user" as const, content: input.message },
+  ];
+}
+
 export const a2TaskPlanner = {
   async taskPlannerDraft(input: {
     ctx: TRPCContext;
@@ -265,69 +390,19 @@ export const a2TaskPlanner = {
     const userId = requireUserId(input.ctx);
 
     // Allow draft calls without projectId. A2 will respond with questionsForUser.
-    // Try to resolve projectId from handoffContext (A1 may pass it there) or from project name.
-    const hc = input.handoffContext ?? {};
-    const requestedNameRaw = hc.projectName;
-    const requestedName =
-      typeof requestedNameRaw === "string" ? requestedNameRaw.trim() : "";
-
-    let resolvedProjectId: number | undefined = input.scope?.projectId;
-
-    // A1 may include projectId directly in the handoff context
-    if (!resolvedProjectId && typeof hc.projectId === "number") {
-      resolvedProjectId = hc.projectId;
-    }
-    if (!resolvedProjectId && typeof hc.projectId === "string") {
-      const parsed = parseInt(hc.projectId, 10);
-      if (!isNaN(parsed) && parsed > 0) resolvedProjectId = parsed;
-    }
-
-    if (!resolvedProjectId && requestedName) {
+    const resolved = await resolveA2Project({
+      scopeProjectId: input.scope?.projectId,
+      handoffContext: input.handoffContext,
       // Every project the caller can reach, not just the ones they created.
       // Filtering on `createdById` made A2 blind to org and collaborator
       // projects — so A1, whose `listProjects` sees them, would hand off a
       // shared project by name and A2 would answer "which project?" forever.
       // Reusing the tool keeps the two agents on one definition of visibility.
-      const userProjects = await A1_READ_TOOLS.listProjects.execute(input.ctx, {
-        limit: 50,
-      });
-
-      const norm = (s: string) => s.trim().toLowerCase();
-      // Exact match first
-      let matches = userProjects.filter(
-        (p) => norm(p.title) === norm(requestedName),
-      );
-      // Fallback: partial/includes match (e.g. "Test" matches "Test project")
-      if (matches.length === 0) {
-        matches = userProjects.filter(
-          (p) =>
-            norm(p.title).includes(norm(requestedName)) ||
-            norm(requestedName).includes(norm(p.title)),
-        );
-      }
-
-      if (matches.length === 1) {
-        resolvedProjectId = matches[0]!.id;
-      } else if (matches.length > 1) {
-        // Ambiguous title; let A2 ask a clarifying question.
-        resolvedProjectId = undefined;
-        input.handoffContext = {
-          ...(input.handoffContext ?? {}),
-          projectNameAmbiguous: true,
-          projectNameCandidates: matches.map((m) => ({
-            id: m.id,
-            title: m.title,
-          })),
-        };
-      } else {
-        // Not found; let A2 ask for a valid project name.
-        input.handoffContext = {
-          ...(input.handoffContext ?? {}),
-          projectNameNotFound: true,
-          projectName: requestedName,
-        };
-      }
-    }
+      loadProjects: () =>
+        A1_READ_TOOLS.listProjects.execute(input.ctx, { limit: 50 }),
+    });
+    const resolvedProjectId = resolved.projectId;
+    input.handoffContext = resolved.handoffContext;
 
     // `resolvedProjectId` originates from caller-supplied scope or handoff
     // context, so it must be authorized before A2 reads the project's tasks and
@@ -402,12 +477,6 @@ export const a2TaskPlanner = {
       handoffContext: input.handoffContext,
     });
 
-    const systemPrompt = getA2SystemPrompt(
-      contextPack,
-      input.originalMessage,
-      input.message,
-    );
-
     // E-3: load the plan being refined, if any. Scoped to the caller and to
     // drafts that have not been applied — refining something already written to
     // the database is not a refinement, it is a second change, and it should go
@@ -417,24 +486,11 @@ export const a2TaskPlanner = {
       : null;
 
     const parseResult = await completeJson({
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...(priorPlanJson
-          ? [
-              {
-                role: "system" as const,
-                content: `The user is refining this existing plan. Return the COMPLETE revised plan — every item they did not ask you to change must survive unchanged, with the same wording. Do not start over.\n\n${priorPlanJson}`,
-              },
-            ]
-          : []),
-        ...replyLanguageMessages({
-          locale: contextPack.locale,
-          fixed: fixedReplyLanguage(contextPack.agentSettings),
-          message: input.message,
-          originalMessage: input.originalMessage,
-        }),
-        { role: "user", content: input.message },
-      ],
+      messages: a2DraftMessages(contextPack, {
+        message: input.message,
+        originalMessage: input.originalMessage,
+        priorPlanJson,
+      }),
       schema: TaskPlanModelOutputSchema,
       temperature: 0.2,
       purpose: input.priorDraftId ? "a2.refine" : "a2.draft",
