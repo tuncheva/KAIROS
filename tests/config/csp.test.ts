@@ -168,3 +168,35 @@ describe("staticSecurityHeaders", () => {
     expect(hsts.value).not.toContain("preload");
   });
 });
+
+/**
+ * `upgrade-insecure-requests` on a page served over plain HTTP rewrites every
+ * script, style and API call to `https://`. On a domain with no certificate all
+ * of them fail, and the page renders blank and can never sign anyone in.
+ */
+describe("contentSecurityPolicy — upgrade-insecure-requests", () => {
+  const original = process.env.NODE_ENV;
+  const setNodeEnv = (value: string | undefined) => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = value;
+  };
+
+  it("is sent in production when the page was served over HTTPS", () => {
+    setNodeEnv("production");
+    try {
+      expect(contentSecurityPolicy("n", { https: true })).toContain("upgrade-insecure-requests");
+      // Callers that do not know keep the stricter default.
+      expect(contentSecurityPolicy("n")).toContain("upgrade-insecure-requests");
+    } finally {
+      setNodeEnv(original);
+    }
+  });
+
+  it("is not sent in production when the page was served over plain HTTP", () => {
+    setNodeEnv("production");
+    try {
+      expect(contentSecurityPolicy("n", { https: false })).not.toContain("upgrade-insecure-requests");
+    } finally {
+      setNodeEnv(original);
+    }
+  });
+});
