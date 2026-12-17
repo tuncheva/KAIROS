@@ -852,7 +852,7 @@
     },
     "elegant": {
       "back": "Zurück",
-      "close": "Einstellungen schließen (Esc)",
+      "close": "Einstellungen schließen",
       "clearSearch": "Suche löschen",
       "intro": "Dein Konto, der Assistent und dein Workspace. Änderungen werden sofort gespeichert.",
       "group": {
