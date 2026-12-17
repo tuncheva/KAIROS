@@ -15,6 +15,7 @@ import superjson from "superjson";
 import { ZodError } from "zod";
 
 import { verifyApiKey } from "~/server/api/apiKeys";
+import { clientErrorMessage } from "~/server/api/errorMasking";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
 import { createLogger } from "~/server/logger";
@@ -103,6 +104,9 @@ const t = initTRPC.context<typeof createTRPCContext>().create({
   errorFormatter({ shape, error }) {
     return {
       ...shape,
+      // Unexpected exceptions (driver errors, bugs) reach the browser as a
+      // generic message in production; see `~/server/api/errorMasking`.
+      message: clientErrorMessage(error, process.env.NODE_ENV === "production"),
       data: {
         ...shape.data,
         zodError:
