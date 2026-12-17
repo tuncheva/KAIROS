@@ -129,8 +129,17 @@ export function staticSecurityHeaders(): { key: string; value: string }[] {
  * @param nonce Per-response nonce. Next.js reads it back off this header and
  *   applies it to the script tags it generates itself, so hand-written inline
  *   scripts are the only ones that need it applied manually.
+ * @param options.https Whether the page was served over HTTPS. Only then does a
+ *   production policy carry `upgrade-insecure-requests`: on a page served over
+ *   plain HTTP it rewrites every script, style and API call to `https://`, and
+ *   on a host with no certificate all of them fail — a blank, signed-out page.
+ *   Defaults to true, the safe value for callers that do not know.
  */
-export function contentSecurityPolicy(nonce: string): string {
+export function contentSecurityPolicy(
+  nonce: string,
+  options: { https?: boolean } = {},
+): string {
+  const https = options.https ?? true;
   const ws = websocketOrigins();
   const isDev = process.env.NODE_ENV !== "production";
 
@@ -198,7 +207,7 @@ export function contentSecurityPolicy(nonce: string): string {
     .map(([directive, values]) => `${directive} ${values.join(" ")}`)
     .join("; ");
 
-  return isDev ? policy : `${policy}; upgrade-insecure-requests`;
+  return isDev || !https ? policy : `${policy}; upgrade-insecure-requests`;
 }
 
 /**

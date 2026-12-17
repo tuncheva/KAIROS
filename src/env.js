@@ -37,6 +37,14 @@ export const env = createEnv({
     // 32-char floor mirrors the check ws-server already enforced on its own
     // secret; a short secret weakens JWT and cookie signing.
     AUTH_SECRET: z.string().min(32),
+
+    /**
+     * Public origin Auth.js builds the OAuth redirect_uri and cookies from, e.g.
+     * `https://kairos.example.com`. Unset in production it defaults to
+     * NEXT_PUBLIC_APP_URL (see `~/server/auth/publicOrigin`); unset in
+     * development it is taken from each request.
+     */
+    AUTH_URL: z.string().url().optional(),
     DATABASE_URL: z.string().url(),
     WS_SECRET: z.string().min(32),
 
@@ -242,6 +250,7 @@ export const env = createEnv({
 
   runtimeEnv: {
     AUTH_SECRET: process.env.AUTH_SECRET,
+    AUTH_URL: process.env.AUTH_URL,
     AUTH_DISCORD_ID: process.env.AUTH_DISCORD_ID,
     AUTH_DISCORD_SECRET: process.env.AUTH_DISCORD_SECRET,
     AUTH_GOOGLE_ID: process.env.AUTH_GOOGLE_ID,
