@@ -1576,7 +1576,7 @@
     },
     "elegant": {
       "back": "Back",
-      "close": "Close settings (esc)",
+      "close": "Close settings",
       "clearSearch": "Clear search",
       "intro": "Your account, the assistant and your workspace. Changes are saved as you make them.",
       "group": {

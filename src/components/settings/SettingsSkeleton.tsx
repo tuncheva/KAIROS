@@ -198,9 +198,6 @@ export function SettingsSkeleton() {
               {t("elegant.activity")}
             </span>
             <span className="hidden h-8 items-center gap-2 rounded-sm pl-2.5 pr-2 text-settings-meta text-fg-tertiary sm:flex">
-              <kbd className="rounded-xs border border-border-medium px-[5px] py-px font-mono text-settings-eyebrow leading-[14px]">
-                esc
-              </kbd>
               <X size={14} />
             </span>
           </div>
