@@ -159,18 +159,50 @@ function generateNonce(): string {
 function withSecurityHeaders(
   response: NextResponse,
   nonce: string,
+  https: boolean,
 ): NextResponse {
   for (const { key, value } of staticSecurityHeaders()) {
     response.headers.set(key, value);
   }
-  response.headers.set(cspHeaderName(), contentSecurityPolicy(nonce));
+  response.headers.set(cspHeaderName(), contentSecurityPolicy(nonce, { https }));
   response.headers.set("x-nonce", nonce);
   return response;
 }
 
+/**
+ * Whether the browser reached us over HTTPS.
+ *
+ * Behind a TLS-terminating proxy the socket is plain HTTP, so the proxy's
+ * `x-forwarded-proto` decides; a configured `https:` app URL counts too, since
+ * then an HTTPS origin exists for the browser to upgrade to.
+ */
+function isHttpsRequest(req: NextRequest): boolean {
+  const forwarded = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  if (forwarded) return forwarded === "https";
+  if (req.nextUrl.protocol === "https:") return true;
+  return process.env.NEXT_PUBLIC_APP_URL?.startsWith("https:") ?? false;
+}
+
+/**
+ * Send a signed-out visitor to `/` to sign in.
+ *
+ * A *relative* `Location`, resolved by the browser against the address it is
+ * actually on. `req.nextUrl` carries the host the server was handed, and behind
+ * a reverse proxy that forwards `Host: localhost:3000` an absolute redirect built
+ * from it sent visitors of the public domain to localhost.
+ */
+function redirectToSignIn(pathname: string, search: string): NextResponse {
+  const params = new URLSearchParams({ callbackUrl: pathname + search });
+  return new NextResponse(null, {
+    status: 307,
+    headers: { Location: `/?${params.toString()}` },
+  });
+}
+
 export default function proxy(req: NextRequest) {
-  const { pathname } = req.nextUrl;
+  const { pathname, search } = req.nextUrl;
   const nonce = generateNonce();
+  const https = isHttpsRequest(req);
 
   // Forward the nonce on the *request* too, so server components rendering this
   // request can read it out of `headers()`.
@@ -181,6 +213,7 @@ export default function proxy(req: NextRequest) {
     withSecurityHeaders(
       NextResponse.next({ request: { headers: requestHeaders } }),
       nonce,
+      https,
     );
 
   if (isPublicPath(pathname)) {
@@ -192,10 +225,7 @@ export default function proxy(req: NextRequest) {
     req.cookies.has(SESSION_COOKIE) || req.cookies.has(SECURE_SESSION_COOKIE);
 
   if (!hasSession) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/";
-    url.searchParams.set("callbackUrl", pathname);
-    return withSecurityHeaders(NextResponse.redirect(url), nonce);
+    return withSecurityHeaders(redirectToSignIn(pathname, search), nonce, https);
   }
 
   return proceed();
