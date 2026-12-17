@@ -852,7 +852,7 @@
     },
     "elegant": {
       "back": "Volver",
-      "close": "Cerrar ajustes (esc)",
+      "close": "Cerrar ajustes",
       "clearSearch": "Borrar búsqueda",
       "intro": "Tu cuenta, el asistente y tu espacio de trabajo. Los cambios se guardan al hacerlos.",
       "group": {

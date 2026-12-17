@@ -32,6 +32,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { EditionScope, useEditionScope } from "./editionScope";
+import { X } from "./icons";
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -199,7 +200,7 @@ export function Modal({
    floating wherever the last paragraph ended.
 
    One shell now: 16px radius on `bg-overlay`, a hairline header carrying a
-   serif title and a mono ESC affordance instead of a glyph, a body on the
+   serif title and the shared X close control, a body on the
    dialog padding step, and a hairline footer with the actions right-aligned —
    destructive in danger ink on a danger hairline, never a solid red fill.
    ──────────────────────────────────────────────────────────────────────────── */
@@ -212,8 +213,9 @@ export const MODAL_SHELL =
 export const MODAL_SCRIM = "bg-black/60 backdrop-blur-sm";
 
 /**
- * The one dismiss affordance. A key name rather than a glyph: it says how to
- * close the dialog from the keyboard, which the cross never did.
+ * The one dismiss affordance: an X icon button. Escape still closes every
+ * dialog from the keyboard (`useModalBehavior`); the button is for the pointer,
+ * and its accessible name is the translated "Close".
  *
  * `className` positions it — most headers let it sit in the flow, drawers that
  * float it over their own content pass the absolute placement.
@@ -237,9 +239,9 @@ export function ModalDismiss({
       onClick={onDismiss}
       aria-label={label}
       {...(autoFocus ? { "data-autofocus": true } : {})}
-      className={`kairos-tap inline-flex h-control-sm flex-none items-center rounded-sm border border-border-light px-2 font-mono text-[10px] tracking-[0.14em] text-fg-tertiary transition-colors hover:border-border-strong hover:text-fg-primary ${className}`.trim()}
+      className={`kairos-tap inline-flex h-control-sm w-control-sm flex-none items-center justify-center rounded-sm text-fg-tertiary transition-colors hover:bg-fg-primary/5 hover:text-fg-primary ${className}`.trim()}
     >
-      ESC
+      <X size={16} aria-hidden />
     </button>
   );
 }

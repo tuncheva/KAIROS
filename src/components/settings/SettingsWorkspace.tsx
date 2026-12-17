@@ -515,9 +515,6 @@ function SettingsShell({ activeSection, user }: Props) {
                   aria-label={t("elegant.close")}
                   className="hidden h-8 cursor-pointer items-center gap-2 rounded-sm pl-2.5 pr-2 text-settings-meta text-fg-tertiary transition-colors hover:bg-fg-primary/5 hover:text-fg-primary sm:flex"
                 >
-                  <kbd className="rounded-xs border border-border-medium px-[5px] py-px font-mono text-settings-eyebrow leading-[14px]">
-                    esc
-                  </kbd>
                   <X size={14} />
                 </button>
               </div>

@@ -148,21 +148,20 @@ describe("SignInModal", () => {
   });
 
   /**
-   * The dialog dismisses with the mono ESC affordance from `ui/Modal`, not a
-   * glyph cross — a key name says how to close from the keyboard, which the
-   * cross never did. See docs/theme.md §6.
+   * The dialog dismisses with the shared X icon button from `ui/Modal`, with
+   * no `ESC` text label. See docs/theme.md §6.
    */
-  it("closes with the mono ESC affordance, not a glyph cross", () => {
+  it("closes with the shared X icon button, not an ESC label", () => {
     render(<SignInModal {...defaultProps} />);
-    const dismiss = screen.getByText("ESC");
-    expect(dismiss.tagName).toBe("BUTTON");
-    expect(dismiss.querySelector("svg")).toBeNull();
+    expect(screen.queryByText("ESC")).toBeNull();
+    const dismiss = screen.getByRole("button", { name: "Close" });
+    expect(dismiss.querySelector("svg")).not.toBeNull();
   });
 
-  it("the ESC affordance calls onClose when clicked", () => {
+  it("the X button calls onClose when clicked", () => {
     const onClose = vi.fn();
     render(<SignInModal isOpen={true} onClose={onClose} />);
-    fireEvent.click(screen.getByText("ESC"));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalled();
   });
 
