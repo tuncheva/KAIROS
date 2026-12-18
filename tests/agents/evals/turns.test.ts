@@ -209,7 +209,7 @@ describe("meter", () => {
   it("counts completions per turn and ignores other log lines", async () => {
     const { meter } = await metered(async () => {
       recordLogLine("completion", {
-        purpose: "a1.draft",
+        purpose: "a1.draft#2",
         model: "m",
         promptTokens: 100,
         completionTokens: 20,

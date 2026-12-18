@@ -15,9 +15,18 @@ vi.mock("~/env", () => ({ env: {} }));
 
 import { a1WorkspaceConciergeProfile } from "~/server/llm/profiles/a1WorkspaceConcierge";
 
+import { resolveA2Project } from "~/server/llm/orchestrator/a2TaskPlanner";
+import { a5DraftMessages } from "~/server/llm/orchestrator/a5OrgAdmin";
+
 import {
   A1_FIXTURES,
   a1ContextPack,
+  a2ContextPack,
+  a3ContextPack,
+  a4ContextPack,
+  a5ContextPack,
+  a6ContextPack,
+  evalProjects,
   stubA1Registry,
   WORKSPACE,
 } from "./workspace";
@@ -132,5 +141,82 @@ describe("sample workspace", () => {
       scopedProjectId: 4,
     });
     expect(a1ContextPack().projects).toHaveLength(WORKSPACE.projects.length);
+  });
+});
+
+describe("specialist context packs", () => {
+  it("gives A2 one project's tasks, people and workload", () => {
+    const pack = a2ContextPack({ projectId: 2, locale: "bg" });
+    expect(pack.project?.title).toBe("Website");
+    expect(pack.existingTasks).toHaveLength(
+      WORKSPACE.tasks.filter((t) => t.projectId === 2).length,
+    );
+    expect(pack.collaborators.map((c) => c.id).sort()).toEqual(
+      ["eval-user", "u-ivan", "u-maria", "u-peter"].sort(),
+    );
+    const ivan = pack.assigneeWorkload?.find((w) => w.userId === "u-ivan");
+    expect(ivan?.openInThisProject).toBe(
+      WORKSPACE.tasks.filter(
+        (t) =>
+          t.projectId === 2 &&
+          t.assigneeId === "u-ivan" &&
+          t.status !== "completed",
+      ).length,
+    );
+    expect(pack.locale).toBe("bg");
+  });
+
+  it("gives A2 the projects to choose from when none is known", () => {
+    const pack = a2ContextPack({});
+    expect(pack.project).toBeUndefined();
+    expect(pack.availableProjects).toHaveLength(WORKSPACE.projects.length);
+  });
+
+  it("resolves a handed-off project name the way the product does", async () => {
+    const resolve = (projectName: string) =>
+      resolveA2Project({
+        handoffContext: { projectName },
+        loadProjects: evalProjects,
+      });
+    expect((await resolve("website")).projectId).toBe(2);
+    expect((await resolve("Alpha")).projectId).toBe(1);
+    const missing = await resolve("Mobile app");
+    expect(missing.projectId).toBeUndefined();
+    expect(missing.handoffContext).toMatchObject({ projectNameNotFound: true });
+  });
+
+  it("hides a locked note's content from A3", () => {
+    const notes = a3ContextPack().notes;
+    expect(notes).toHaveLength(WORKSPACE.notes.length);
+    const locked = notes.filter((n) => n.isLocked);
+    expect(locked.length).toBeGreaterThan(0);
+    for (const n of locked) expect(n.unlockedContent).toBeUndefined();
+  });
+
+  it("gives A4 the events with regions from the schema's list", () => {
+    const pack = a4ContextPack();
+    expect(pack.events).toHaveLength(WORKSPACE.events.length);
+    for (const e of pack.events) expect(["sofia", "varna"]).toContain(e.region);
+  });
+
+  it("gives A5 the organization with the user as an admin", () => {
+    const [org] = a5ContextPack().organizations;
+    expect(org?.members).toHaveLength(WORKSPACE.members.length);
+    expect(org?.myRole).toBe("admin");
+    expect(org?.myFlags.canManageRoles).toBe(true);
+    const messages = a5DraftMessages(a5ContextPack(), {
+      message: "Change Martin Ivanov's role to mentor in Design",
+    });
+    expect(messages[0]?.content).toContain("Martin Ivanov");
+    expect(messages.at(-1)?.role).toBe("user");
+  });
+
+  it("gives A6 every project and the user's project rights", () => {
+    const pack = a6ContextPack();
+    expect(pack.projects).toHaveLength(WORKSPACE.projects.length);
+    expect(pack.orgMemberships[0]).toMatchObject({
+      canCreateProjects: true,
+      canEditProjects: true,
+    });
   });
 });

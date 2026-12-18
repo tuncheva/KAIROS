@@ -48,8 +48,11 @@ export function recordLogLine(
   reading.calls += 1;
   reading.promptTokens += num(context.promptTokens);
   reading.completionTokens += num(context.completionTokens);
+  // The tool loop numbers its steps (`a1.draft#2`); one label per purpose.
   const purpose =
-    typeof context.purpose === "string" ? context.purpose : "unspecified";
+    typeof context.purpose === "string"
+      ? context.purpose.replace(/#\d+$/, "")
+      : "unspecified";
   reading.byPurpose[purpose] = (reading.byPurpose[purpose] ?? 0) + 1;
   if (
     typeof context.model === "string" &&

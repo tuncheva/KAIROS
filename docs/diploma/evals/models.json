@@ -1,0 +1,29 @@
+{
+  "$comment": "Моделите за сравнението от WP3. Редът е редът на прогоните. personalDataAllowed: условията на доставчика позволяват реални лични данни (ADR-0015); само такъв модел може да стане модел по подразбиране. Източник на условията: docs/llm-free-provider-research-2026-10-09.md. Преди прогон: pnpm llm:probe, защото каталогът на NIM вече се смени веднъж.",
+  "models": [
+    {
+      "id": "gemini-3.8-flash",
+      "label": "Gemini 3.8 Flash",
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "personalDataAllowed": true,
+      "terms": "Безплатно ниво на Gemini API. За потребители в ЕИП важат условията за данни на платеното ниво (без обучение върху заявките). Приложение за потребители в ЕИП може да ползва само платеното ниво, със същия модел."
+    },
+    {
+      "id": "gpt-oss-20b",
+      "label": "gpt-oss-20b (NVIDIA NIM)",
+      "provider": "nvidia",
+      "model": "openai/gpt-oss-20b",
+      "personalDataAllowed": false,
+      "terms": "Пробни условия на NVIDIA API: без лични данни (§4.3), съдържанието се ползва за подобряване на моделите (§3.3(iv)), не за продукция (§1.2). Само измислени данни."
+    },
+    {
+      "id": "kimi-k3",
+      "label": "Kimi K3 (NVIDIA NIM)",
+      "provider": "nvidia",
+      "model": "moonshotai/kimi-k3",
+      "personalDataAllowed": false,
+      "terms": "Същите пробни условия на NVIDIA API като gpt-oss-20b."
+    }
+  ]
+}
