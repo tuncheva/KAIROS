@@ -44,16 +44,10 @@ import {
   agentTaskPlannerApplies,
   agentTaskPlannerDrafts,
 } from "~/server/db/schema";
+import { UNDO_WINDOW_MS } from "~/lib/undoWindow";
 
-/**
- * How long an apply stays undoable.
- *
- * Ten minutes matches the confirmation token's lifetime. Longer would mean
- * undoing work colleagues have since built on; shorter would not survive someone
- * being interrupted right after clicking Apply, which is exactly when they
- * notice the mistake.
- */
-export const UNDO_WINDOW_MS = 10 * 60 * 1000;
+/** How long an apply stays undoable; see `~/lib/undoWindow`. */
+export { UNDO_WINDOW_MS };
 
 /** The agents whose plans go through the gateway, by their undo `kind`. */
 export const PLAN_TABLES = {

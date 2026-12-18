@@ -28,9 +28,11 @@ export type CaseLanguage = "bg" | "en" | "other";
  * with it. `test` cases (`testCases.ts`) were written in one go before any
  * further prompt change and are frozen by `data/test-split.lock.json`: the
  * thesis hypothesis is checked on them alone, so a result cannot come from
- * prompts fitted to the very messages that measure them.
+ * prompts fitted to the very messages that measure them. `demo` cases
+ * (`demoCases.ts`) are the defense demo, turn by turn: a rehearsal run before
+ * the defense, kept out of `EVAL_CASES` and out of every reported number.
  */
-export type CaseSplit = "dev" | "test";
+export type CaseSplit = "dev" | "test" | "demo";
 
 export interface EvalCase {
   id: string;

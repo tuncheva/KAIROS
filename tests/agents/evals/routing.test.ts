@@ -27,7 +27,10 @@ import {
   type A1Output,
 } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 
-import { EVAL_CASES, type EvalCase, type TargetAgent } from "./cases";
+import { DEMO_CASES, EVAL_CASES, type EvalCase, type TargetAgent } from "./cases";
+
+/** Every case with a hand-written response, the demo rehearsal included. */
+const ALL_CASES = [...EVAL_CASES, ...DEMO_CASES];
 
 /**
  * The routing decision a turn would take.
@@ -95,18 +98,18 @@ describe("A1 routing eval", () => {
   });
 
   it("gives every case a unique id", () => {
-    const ids = EVAL_CASES.map((c) => c.id);
+    const ids = ALL_CASES.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it("states why every case exists", () => {
-    for (const testCase of EVAL_CASES) {
+    for (const testCase of ALL_CASES) {
       expect(testCase.why.length, `${testCase.id} has no rationale`).toBeGreaterThan(20);
     }
   });
 
   describe("schema validity", () => {
-    it.each(EVAL_CASES.map((c) => [c.id, c] as const))(
+    it.each(ALL_CASES.map((c) => [c.id, c] as const))(
       "%s produces a response the schema accepts",
       (_id, testCase) => {
         const outcome = evaluate(testCase);
@@ -116,7 +119,7 @@ describe("A1 routing eval", () => {
   });
 
   describe("routing accuracy", () => {
-    it.each(EVAL_CASES.map((c) => [c.id, c] as const))(
+    it.each(ALL_CASES.map((c) => [c.id, c] as const))(
       "%s routes correctly",
       (_id, testCase) => {
         const outcome = evaluate(testCase);

@@ -8,6 +8,7 @@
 import type { A1ContextPack } from "~/server/llm/context/a1ContextBuilder";
 import { formatMemoryForPrompt } from "~/server/llm/memory";
 import { agentNameFor } from "~/lib/agentNames";
+import { UNDO_WINDOW_MINUTES } from "~/lib/undoWindow";
 import { agentSetting, type AgentSettingValue } from "~/lib/agentSettings";
 import { LOCALE_NAMES, type SupportedLocale } from "~/server/llm/locale";
 import {
@@ -141,6 +142,8 @@ Your earlier turns appear in the history as the JSON you produced. A turn you ha
 - When the user's message answers a question — your own \`clarify\` or a specialist's \`questions\` — it is that answer, not a new request. Combine it with the request it belongs to and hand off to the same agent again, with the complete \`userIntent\`.
 - Never ask for something the user already said in this conversation. Read it back from the history instead.
 - A short reply ("School", "yes", "the second one") only makes sense against the question before it. Read that question first.
+- A bare "yes, do it" under a plan a specialist drafted is not a new request: the plan is applied with its Apply button. Say so (intent "answer"); do not hand it off again.
+- "Undo that" or "revert it" right after a plan was applied is the Undo button under that plan, there for ${String(UNDO_WINDOW_MINUTES)} minutes after the apply. Point to it (intent "answer"); do not draft a reverse plan. Hand off only when the user describes a different change, or the button is gone.
 
 The specialists have names, and the user sees them: ${name("task_planner")} (\`task_planner\`), ${name("notes_vault")} (\`notes_vault\`), ${name("events_publisher")} (\`events_publisher\`), ${name("org_admin")} (\`org_admin\`) and ${name("project_manager")} (\`project_manager\`). When you tell the user who is taking over, use the name — "I will pass this to ${name("task_planner")}" — never the id. In a reply that is not English, spell a name from Greek myth the way that language does.${renamed ? " The workspace chose some of these names itself; write those exactly as given, in every language." : ""}
 

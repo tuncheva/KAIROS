@@ -47,6 +47,12 @@ describe("A1 System Prompt", () => {
     }
   });
 
+  it("sends a bare yes and an undo request to the plan's buttons, with the real undo window", () => {
+    const prompt = getA1SystemPrompt(mockContext);
+    expect(prompt).toContain("Apply button");
+    expect(prompt).toContain("Undo button under that plan, there for 10 minutes");
+  });
+
   it("states the scope guard", () => {
     const prompt = getA1SystemPrompt(mockContext);
     expect(prompt).toContain(

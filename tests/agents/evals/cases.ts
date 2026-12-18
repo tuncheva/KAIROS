@@ -23,6 +23,7 @@ import {
   type CaseInput,
   type EvalCase,
 } from "./caseKit";
+import { DEMO_CASE_INPUTS } from "./demoCases";
 import { TEST_CASE_INPUTS } from "./testCases";
 
 export type {
@@ -795,3 +796,6 @@ export const DEV_CASES: EvalCase[] = [
 export const TEST_CASES: EvalCase[] = TEST_CASE_INPUTS.map((c) => ({ ...c, split: "test" as const }));
 
 export const EVAL_CASES: EvalCase[] = [...DEV_CASES, ...TEST_CASES];
+
+/** The defense demo, turn by turn; see `demoCases.ts`. Not part of `EVAL_CASES`. */
+export const DEMO_CASES: EvalCase[] = DEMO_CASE_INPUTS.map((c) => ({ ...c, split: "demo" as const }));

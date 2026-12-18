@@ -40,7 +40,7 @@ export interface CaseRun {
   id: string;
   pair?: string;
   lang: "bg" | "en" | "other";
-  split: "dev" | "test";
+  split: "dev" | "test" | "demo";
   category: string;
   /** 0-based repeat index. */
   repeat: number;
@@ -72,7 +72,7 @@ export interface RunMeta {
   model: string;
   provider: string | null;
   mode: Mode;
-  split: "dev" | "test" | "all";
+  split: "dev" | "test" | "all" | "demo";
   repeat: number;
   /** `test-split.lock.json`'s hash at the time of the run. */
   testSetHash: string;

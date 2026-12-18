@@ -27,7 +27,8 @@
  *
  * Knobs, all optional:
  *   EVAL_MODE=multi            `single`, `multi`, or `both` (default)
- *   EVAL_SPLIT=dev             `test` (default), `dev` or `all`
+ *   EVAL_SPLIT=dev             `test` (default), `dev`, `all` (dev + test) or
+ *                              `demo` (the defense rehearsal, `demoCases.ts`)
  *   EVAL_REPEAT=3              repeats per case (default 3)
  *   EVAL_CONCURRENCY=1         turns in flight at once (default 1)
  *   EVAL_FILTER=test.read.     only case ids with this prefix (a probe: its
@@ -75,7 +76,7 @@ vi.mock("~/server/db", () => ({ db: {} }));
 import { isLlmConfigured } from "~/server/llm/core/modelClient";
 import { resolveLlmConfig } from "~/server/llm/core/providers";
 
-import { EVAL_CASES, TEST_CASES, type EvalCase } from "./cases";
+import { DEMO_CASES, EVAL_CASES, TEST_CASES, type EvalCase } from "./cases";
 import {
   runMarkdown,
   type CaseRun,
@@ -338,7 +339,8 @@ describe.skipIf(!isLlmConfigured() || process.env.EVAL_COMPARE !== "1")(
         );
       }
 
-      const cases = EVAL_CASES.filter(
+      const pool = SPLIT === "demo" ? DEMO_CASES : EVAL_CASES;
+      const cases = pool.filter(
         (c) =>
           (SPLIT === "all" || c.split === SPLIT) && c.id.startsWith(FILTER),
       );
