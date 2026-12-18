@@ -151,6 +151,10 @@ describe("notification producers — no bypasses", () => {
   it("only the dispatcher inserts into the notifications table", () => {
     const offenders = files
       .filter((f) => !f.endsWith(path.join("notifications", "dispatch.ts")))
+      // The demo seed writes the sample workspace's past notifications as
+      // rows: history, not news, so no preference, socket frame or push
+      // applies. It runs from a script, never from a request.
+      .filter((f) => !f.endsWith(path.join("demo", "seedDemoWorkspace.ts")))
       .filter((f) => /insert\(\s*notifications\s*\)/.test(fs.readFileSync(f, "utf-8")))
       .map((f) => path.relative(srcDir, f));
 
