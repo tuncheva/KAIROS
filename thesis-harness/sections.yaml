@@ -27,7 +27,7 @@ sections:
   - {id: "1.7", title: "SWOT анализ", en: "SWOT"}
   - {id: "1.8", title: "Икономически аспекти", en: "Economics, pricing, plans", paths: ["docs/business/**", "src/server/billing/**", "src/components/marketing/PricingTable.tsx", "scripts/stripe-*"]}
   - {id: "2", title: "Глава втора – Проектиране, реализация и оценка", en: "Chapter 2: design and implementation"}
-  - {id: "2.1", title: "Използвани технологии", en: "Technologies and libraries", paths: ["package.json"]}
+  - {id: "2.1", title: "Използвани технологии", en: "Technologies and libraries", paths: ["package.json", "scripts/dependency-versions.ts", "docs/diploma/dependencies.md"]}
   - {id: "2.2", title: "Външни системи и услуги", en: "External services (Resend, UploadThing, Stripe, OAuth, maps, push)", paths: ["src/server/email/**", "src/server/geo/**", "src/server/calendar/**", "src/app/api/stripe/**", "src/app/api/uploadthing/**", "src/app/api/calendar/**", ".env.example"]}
   - {id: "2.3", title: "Среда за реализация", en: "Development environment"}
   - {id: "2.3.3", title: "Инструменти за качество на кода", en: "Code-quality tooling (lint, format, CI, guardrail scripts)", paths: ["eslint.config.js", "prettier.config.js", "scripts/check-*", ".github/**", "CLAUDE.md"]}
@@ -42,7 +42,7 @@ sections:
   - {id: "2.8.3", title: "Агент A1 и цикълът с извикване на инструменти", en: "A1 and the tool-calling loop", paths: ["src/server/llm/orchestrator/a1Concierge.ts", "src/server/llm/core/toolLoop.ts", "src/server/llm/tools/**"]}
   - {id: "2.8.4", title: "Последователност на един ИИ ход", en: "Sequence of one AI turn (Appendix 3 diagram)"}
   - {id: "2.8.5", title: "Чернова, потвърждение и прилагане", en: "Draft → confirm → apply lifecycle (Appendix 2 diagram)", paths: ["src/server/llm/orchestrator/autoApply.ts", "src/server/llm/orchestrator/shared.ts", "src/server/llm/planGateway.ts", "src/server/db/afterCommit.ts"]}
-  - {id: "2.8.6", title: "Отмяна на приложен план", en: "Undo of an applied plan", paths: ["src/server/llm/undo.ts", "src/server/llm/beforeImage.ts"]}
+  - {id: "2.8.6", title: "Отмяна на приложен план", en: "Undo of an applied plan", paths: ["src/server/llm/undo.ts", "src/server/llm/beforeImage.ts", "src/lib/undoWindow.ts"]}
   - {id: "2.8.7", title: "Валидация на структуриран изход и поправка на JSON", en: "Structured output validation and JSON repair", paths: ["src/server/llm/schemas/**", "src/server/llm/core/jsonRepair.ts", "src/server/llm/core/plainText.ts"]}
   - {id: "2.8.8", title: "Контекстно инженерство", en: "Context engineering (context builders, memory, summaries, page context)", paths: ["src/server/llm/context/**", "src/server/llm/memory.ts", "src/server/llm/conversations.ts", "src/server/llm/prompts/**"]}
   - {id: "2.8.9", title: "Извличане с обогатяване над документи", en: "RAG over documents (chunking, embeddings, search)", paths: ["src/server/llm/documents/**", "src/server/llm/core/embeddings.ts", "src/server/llm/core/embedPending.ts", "src/server/llm/core/rankFusion.ts", "src/server/llm/pdf/**"]}
@@ -57,7 +57,7 @@ sections:
   - {id: "2.13", title: "Методология и оценка на ИИ компонента", en: "AI evaluation (golden set, metrics, results)", paths: ["tests/agents/evals/**", "docs/diploma/evals/**", "src/server/llm/baseline/**", "vitest.eval.config.ts", "scripts/llm-probe.ts", "scripts/effort-probe.ts", "scripts/eval-*"]}
   - {id: "2.14", title: "Тестване на платформата", en: "Testing (unit, component, integration suites)", paths: ["vitest.config.ts", "vitest.integration.config.ts", "tests/integration/**", "tests/setup.tsx"]}
   - {id: "2.15", title: "Етични аспекти и защита на данните", en: "Ethics and data protection (privacy, retention, export, deletion)", paths: ["src/app/(marketing)/privacy/**", "src/app/(marketing)/terms/**", "src/components/settings/PrivacySettingsClient.tsx", "src/app/api/export/**"]}
-  - {id: "2.16", title: "Внедряване и достъп до системата", en: "Deployment and access", paths: ["next.config.ts", "drizzle.config.ts", ".github/workflows/**"]}
+  - {id: "2.16", title: "Внедряване и достъп до системата", en: "Deployment and access (incl. the demo workspace)", paths: ["next.config.ts", "drizzle.config.ts", ".github/workflows/**", "src/server/demo/**", "scripts/seed-demo-workspace.ts", "docs/diploma/demo/**"]}
   - {id: "3", title: "Глава трета – Перспективи", en: "Chapter 3: future work (move items out when they ship)"}
   - {id: "3.1", title: "Векторно извличане над документи", en: "Future: vector retrieval"}
   - {id: "3.2", title: "Разширяване на оценката", en: "Future: broader evaluation"}
