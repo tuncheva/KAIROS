@@ -1445,7 +1445,8 @@
       "deleteForEveryone": "Für alle löschen"
     },
     "autoApplied": "{name} hat {count, plural, one {# Änderung} other {# Änderungen}} ohne Rückfrage gespeichert, wie unter Einstellungen → KI gewählt. In den nächsten 10 Minuten können Sie sie rückgängig machen.",
-    "handoffFailed": "{name} konnte seinen Teil dieser Anfrage nicht entwerfen. Bitten Sie noch einmal gesondert darum."
+    "handoffFailed": "{name} konnte seinen Teil dieser Anfrage nicht entwerfen. Bitten Sie noch einmal gesondert darum.",
+    "orgRemovalNoUndo": "Das Entfernen eines Mitglieds kann nicht rückgängig gemacht werden."
   },
   "staticPages": {
     "backHome": "Zurück zur Startseite",

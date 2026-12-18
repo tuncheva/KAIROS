@@ -70,6 +70,10 @@ export interface ProjectManagerApplyOutput {
     archived: number;
     /** Operations the plan asked for that the server refused, and why. */
     refused: string[];
+    /** Which projects, for undo. Absent on applies from before they were kept. */
+    createdProjectIds?: number[];
+    updatedProjectIds?: number[];
+    archivedProjectIds?: number[];
   };
 }
 

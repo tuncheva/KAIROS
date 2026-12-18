@@ -337,6 +337,13 @@
       "when": 1791436005922,
       "tag": "0055_invite_privacy",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797575030647,
+      "tag": "0056_apply_integrity",
+      "breakpoints": true
     }
   ]
 }

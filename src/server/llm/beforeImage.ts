@@ -63,14 +63,55 @@ export interface NoteSnapshot {
  */
 export const MAX_SNAPSHOT_ROWS = 50;
 
+/**
+ * How many rows an after-image will hold. Past it the apply stores none, and
+ * undo of that apply cannot tell a colleague's later change from its own.
+ */
+export const MAX_AFTER_ROWS = 200;
+
+/**
+ * Any other row as it was: a project, an event, an organization membership.
+ *
+ * The fields are chosen by the agent that captures the row (`snapshotRow`), for
+ * the same reason as `TASK_BEFORE_FIELDS`: only what that agent may change, so
+ * undo can never write a column the agent had no business touching.
+ */
+export type RowSnapshot = { id: number } & Record<string, string | number | boolean | null>;
+
+/** The kinds of row an image can hold, in the order the size cap fills them. */
+const IMAGE_KINDS = ["tasks", "notes", "projects", "events", "members"] as const;
+type ImageKind = (typeof IMAGE_KINDS)[number];
+
+/**
+ * The same rows as the apply left them.
+ *
+ * Undo compares the live row with this before writing the before-image back. A
+ * row that no longer matches was changed by someone after the apply, and undo
+ * reports it instead of overwriting their change (APPLY-7).
+ */
+export type AfterImage = Partial<Record<ImageKind, RowSnapshot[]>>;
+
 export interface BeforeImage {
   tasks?: TaskSnapshot[];
   notes?: NoteSnapshot[];
+  projects?: RowSnapshot[];
+  events?: RowSnapshot[];
+  members?: RowSnapshot[];
+  /** Absent on applies from before it was recorded, and on truncated images. */
+  after?: AfterImage;
   /** True when more rows were affected than the image holds. */
   truncated: boolean;
   /** How many were affected in total, including any not stored. */
   affected: number;
 }
+
+type ImageRows = {
+  tasks?: TaskSnapshot[];
+  notes?: NoteSnapshot[];
+  projects?: RowSnapshot[];
+  events?: RowSnapshot[];
+  members?: RowSnapshot[];
+};
 
 /**
  * Build a stored image from rows already read.
@@ -79,34 +120,33 @@ export interface BeforeImage {
  * scoping — a before-image must never be the place that decides which rows a user
  * may see.
  */
-export function buildBeforeImage(input: {
-  tasks?: TaskSnapshot[];
-  notes?: NoteSnapshot[];
-}): BeforeImage {
-  const tasks = input.tasks ?? [];
-  const notes = input.notes ?? [];
-  const affected = tasks.length + notes.length;
+export function buildBeforeImage(input: ImageRows & { after?: AfterImage }): BeforeImage {
+  const affected = IMAGE_KINDS.reduce((n, kind) => n + (input[kind]?.length ?? 0), 0);
+  const truncated = affected > MAX_SNAPSHOT_ROWS;
 
-  if (affected <= MAX_SNAPSHOT_ROWS) {
-    return {
-      ...(tasks.length ? { tasks } : {}),
-      ...(notes.length ? { notes } : {}),
-      truncated: false,
-      affected,
-    };
+  // Kinds in a fixed order, filling the budget. Arbitrary but stable: what
+  // matters is that the count is honest, not which part survived.
+  const image: BeforeImage = { truncated, affected };
+  let budget = MAX_SNAPSHOT_ROWS;
+  for (const kind of IMAGE_KINDS) {
+    const rows = input[kind] ?? [];
+    const kept = rows.slice(0, Math.max(0, budget));
+    budget -= kept.length;
+    if (kept.length) (image as unknown as Record<ImageKind, unknown[]>)[kind] = kept;
   }
 
-  // Tasks first, then notes, filling the budget. Arbitrary but stable: what
-  // matters is that the count is honest, not which half survived.
-  const keptTasks = tasks.slice(0, MAX_SNAPSHOT_ROWS);
-  const keptNotes = notes.slice(0, Math.max(0, MAX_SNAPSHOT_ROWS - keptTasks.length));
+  // A truncated image restores nothing, so there is nothing to compare against.
+  const afterRows = IMAGE_KINDS.reduce((n, kind) => n + (input.after?.[kind]?.length ?? 0), 0);
+  if (!truncated && input.after && afterRows <= MAX_AFTER_ROWS) {
+    const after: AfterImage = {};
+    for (const kind of IMAGE_KINDS) {
+      const rows = input.after[kind];
+      if (rows?.length) after[kind] = rows;
+    }
+    image.after = after;
+  }
 
-  return {
-    ...(keptTasks.length ? { tasks: keptTasks } : {}),
-    ...(keptNotes.length ? { notes: keptNotes } : {}),
-    truncated: true,
-    affected,
-  };
+  return image;
 }
 
 /** Parse a stored image, tolerating rows written before the column existed. */
@@ -121,12 +161,50 @@ export function parseBeforeImage(json: string | null): BeforeImage | null {
     return {
       tasks: parsed.tasks,
       notes: parsed.notes,
+      projects: parsed.projects,
+      events: parsed.events,
+      members: parsed.members,
+      after: typeof parsed.after === "object" && parsed.after !== null ? parsed.after : undefined,
       truncated: Boolean(parsed.truncated),
       affected: typeof parsed.affected === "number" ? parsed.affected : 0,
     };
   } catch {
     return null;
   }
+}
+
+/** A row's chosen fields, JSON-safe: dates become ISO strings. */
+export function snapshotRow(
+  row: { id: number } & Record<string, unknown>,
+  fields: readonly string[],
+): RowSnapshot {
+  const out: RowSnapshot = { id: row.id };
+  for (const field of fields) {
+    const value = row[field];
+    out[field] =
+      value instanceof Date
+        ? value.toISOString()
+        : value === undefined
+          ? null
+          : (value as string | number | boolean | null);
+  }
+  return out;
+}
+
+/**
+ * The fields of `current` that no longer hold what the apply left in them.
+ *
+ * Empty means the row is as the apply left it, and undo may write the
+ * before-image back. Compared the way `diffUpdate` compares, so a date read back
+ * as a `Date` matches the ISO string the image stored.
+ */
+export function changedSince(
+  after: RowSnapshot,
+  current: Record<string, unknown>,
+): string[] {
+  return Object.keys(after).filter(
+    (field) => field !== "id" && !sameValue(after[field], current[field]),
+  );
 }
 
 // ---------------------------------------------------------------------------

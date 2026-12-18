@@ -26,9 +26,9 @@ Undo covers tasks and notes. Role changes, member removals and invites from Solo
 
 ## Consequences
 
-- The org plan stores what each change replaced at apply time.
+- The org plan stores what each change replaced at apply time, and what it left (`before_json` with an after-image, `src/server/llm/orchestrator/a5OrgAdmin.ts`); undo is `undoOrgApply` in `src/server/llm/undo.ts`.
 - A plan that mixes a removal with other changes can be only partly undone; the result says which part stayed.
 
 ## Enforced by
 
-Planned: `tests/integration/applyIntegrity.test.ts` (WP4.4).
+`tests/integration/applyIntegrity.test.ts` (the A5 cases: undo puts a role back and cancels the invite, leaves a membership changed since, reports a removal as not undoable, and happens once).

@@ -5,7 +5,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray } from "drizzle-orm";
 
-import { buildBeforeImage } from "~/server/llm/beforeImage";
+import { MAX_AFTER_ROWS, buildBeforeImage, snapshotRow } from "~/server/llm/beforeImage";
 
 import type { TRPCContext } from "~/server/api/trpc";
 
@@ -42,6 +42,7 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
 } from "./shared";
+import { applyOnce } from "~/server/llm/planGateway";
 /**
  * The messages A3 drafts from, in order: system prompt, reply language, the
  * concierge's handoff details, the request.
@@ -76,6 +77,226 @@ export function a3DraftMessages(
     ...handoffContextMessages(input.handoffContext),
     { role: "user" as const, content: input.message },
   ];
+}
+
+/**
+ * The apply itself, run by `applyOnce` inside a transaction that holds the
+ * draft row locked, with `input.ctx.db` bound to that transaction.
+ */
+async function applyNotesPlanLocked(input: {
+  ctx: TRPCContext;
+  draftId: string;
+  confirmationToken: string;
+  handoffContext?: Record<string, unknown>;
+}): Promise<NotesVaultApplyOutput> {
+  const userId = requireUserId(input.ctx);
+
+  const payload = readConfirmationToken(input.confirmationToken);
+  if (payload.userId !== userId || payload.draftId !== input.draftId) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Confirmation token does not match user/draft",
+    });
+  }
+  if (Date.now() > payload.expiresAt) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token expired",
+    });
+  }
+
+  const [draft] = await input.ctx.db
+    .select({
+      id: agentNotesVaultDrafts.id,
+      userId: agentNotesVaultDrafts.userId,
+      planJson: agentNotesVaultDrafts.planJson,
+      planHash: agentNotesVaultDrafts.planHash,
+      status: agentNotesVaultDrafts.status,
+      confirmationToken: agentNotesVaultDrafts.confirmationToken,
+    })
+    .from(agentNotesVaultDrafts)
+    .where(eq(agentNotesVaultDrafts.id, input.draftId))
+    .limit(1);
+
+  if (!draft)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+  if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
+  if (draft.status !== "confirmed") {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Draft is not applicable (status=${draft.status})`,
+    });
+  }
+  if (draft.planHash !== payload.planHash) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Plan hash mismatch",
+    });
+  }
+  if (draft.confirmationToken !== input.confirmationToken) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token mismatch",
+    });
+  }
+
+  const plan = NotesVaultDraftSchema.parse(
+    JSON.parse(draft.planJson) as unknown,
+  );
+
+  // Apply-time guard: only allow locked-note updates/deletes if the plaintext is present in handoffContext.
+  const contextPack = await buildA3Context({
+    ctx: input.ctx,
+    handoffContext: input.handoffContext,
+  });
+  const unlockedIds = new Set(
+    contextPack.notes
+      .filter((n) => n.isLocked && n.unlockedContent)
+      .map((n) => n.id),
+  );
+
+  const lockedIds = new Set(
+    contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
+  );
+
+  const createdNoteIds: number[] = [];
+  const updatedNoteIds: number[] = [];
+  const deletedNoteIds: number[] = [];
+  const blockedNoteIds: number[] = [];
+
+  // The notes this plan may change, as they are now — captured before the loop
+  // touches any of them, so an edit can be rolled back. See `beforeImage.ts`.
+  //
+  // Locked notes are read here even though their content is otherwise withheld:
+  // the plan can only reach one that the user unlocked for this turn, and a
+  // rollback that skipped locked notes would restore some of a plan and not the
+  // rest without saying so. The image lives on an apply row the owner alone can
+  // read, and is culled with it.
+  const touchedNoteIds = [
+    ...new Set(
+      plan.operations
+        .filter((op) => op.type === "update" || op.type === "delete")
+        .map((op) => (op as { noteId: number }).noteId),
+    ),
+  ];
+
+  const beforeNotes = touchedNoteIds.length
+    ? await input.ctx.db
+        .select({
+          id: stickyNotes.id,
+          title: stickyNotes.title,
+          content: stickyNotes.content,
+        })
+        .from(stickyNotes)
+        .where(
+          and(
+            inArray(stickyNotes.id, touchedNoteIds),
+            eq(stickyNotes.createdById, userId),
+          ),
+        )
+    : [];
+
+  const beforeImage = buildBeforeImage({ notes: beforeNotes });
+
+  for (const op of plan.operations) {
+    if (op.type === "create") {
+      const inserted = await input.ctx.db
+        .insert(stickyNotes)
+        .values({
+          content: op.content,
+          createdById: userId,
+          shareStatus: "private",
+        })
+        .returning({ id: stickyNotes.id });
+      if (inserted[0]?.id) createdNoteIds.push(inserted[0].id);
+      continue;
+    }
+
+    if (op.type === "update") {
+      if (op.requiresUnlocked && !unlockedIds.has(op.noteId)) {
+        blockedNoteIds.push(op.noteId);
+        continue;
+      }
+
+      await input.ctx.db
+        .update(stickyNotes)
+        .set({ content: op.nextContent })
+        .where(
+          and(
+            eq(stickyNotes.id, op.noteId),
+            eq(stickyNotes.createdById, userId),
+          ),
+        );
+      updatedNoteIds.push(op.noteId);
+      continue;
+    }
+
+    if (op.type === "delete") {
+      if (!op.dangerous) {
+        blockedNoteIds.push(op.noteId);
+        continue;
+      }
+
+      // Require unlocked handoff content for locked note deletes.
+      if (lockedIds.has(op.noteId) && !unlockedIds.has(op.noteId)) {
+        blockedNoteIds.push(op.noteId);
+        continue;
+      }
+
+      await input.ctx.db
+        .delete(stickyNotes)
+        .where(
+          and(
+            eq(stickyNotes.id, op.noteId),
+            eq(stickyNotes.createdById, userId),
+          ),
+        );
+      deletedNoteIds.push(op.noteId);
+    }
+  }
+
+  // The created and edited notes as this apply leaves them: undo deletes or
+  // restores only those nobody has changed since (APPLY-7).
+  const editedNoteIds = [...new Set([...createdNoteIds, ...updatedNoteIds])].filter(
+    (id) => !deletedNoteIds.includes(id),
+  );
+  if (!beforeImage.truncated && editedNoteIds.length <= MAX_AFTER_ROWS && editedNoteIds.length) {
+    const afterRows = await input.ctx.db
+      .select({ id: stickyNotes.id, title: stickyNotes.title, content: stickyNotes.content })
+      .from(stickyNotes)
+      .where(inArray(stickyNotes.id, editedNoteIds));
+    beforeImage.after = {
+      notes: afterRows.map((r) => snapshotRow(r, ["title", "content"])),
+    };
+  }
+
+  await input.ctx.db.insert(agentNotesVaultApplies).values({
+    draftId: draft.id,
+    userId,
+    planHash: draft.planHash,
+    resultJson: JSON.stringify({
+      createdNoteIds,
+      updatedNoteIds,
+      deletedNoteIds,
+      blockedNoteIds,
+    }),
+    beforeJson: JSON.stringify(beforeImage),
+  });
+
+  await input.ctx.db
+    .update(agentNotesVaultDrafts)
+    .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
+    .where(eq(agentNotesVaultDrafts.id, draft.id));
+
+  return {
+    applied: true as const,
+    results: {
+      createdNoteIds,
+      updatedNoteIds,
+      deletedNoteIds,
+      blockedNoteIds,
+    },
+  };
 }
 
 export const a3NotesVault = {
@@ -329,200 +550,20 @@ export const a3NotesVault = {
     draftId: string;
     confirmationToken: string;
     handoffContext?: Record<string, unknown>;
-  }): Promise<NotesVaultApplyOutput> {
-    const userId = requireUserId(input.ctx);
-
-    const payload = readConfirmationToken(input.confirmationToken);
-    if (payload.userId !== userId || payload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Confirmation token does not match user/draft",
-      });
-    }
-    if (Date.now() > payload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
-    }
-
-    const [draft] = await input.ctx.db
-      .select({
-        id: agentNotesVaultDrafts.id,
-        userId: agentNotesVaultDrafts.userId,
-        planJson: agentNotesVaultDrafts.planJson,
-        planHash: agentNotesVaultDrafts.planHash,
-        status: agentNotesVaultDrafts.status,
-        confirmationToken: agentNotesVaultDrafts.confirmationToken,
-      })
-      .from(agentNotesVaultDrafts)
-      .where(eq(agentNotesVaultDrafts.id, input.draftId))
-      .limit(1);
-
-    if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
-    if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
-    if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
-    }
-    if (draft.planHash !== payload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan hash mismatch",
-      });
-    }
-    if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
-    }
-
-    const plan = NotesVaultDraftSchema.parse(
-      JSON.parse(draft.planJson) as unknown,
-    );
-
-    // Apply-time guard: only allow locked-note updates/deletes if the plaintext is present in handoffContext.
-    const contextPack = await buildA3Context({
+}): Promise<NotesVaultApplyOutput> {
+    // One transaction with the draft locked: a second Apply waits, then gets
+    // the stored result back; a failure half-way writes nothing (planGateway.ts).
+    return applyOnce({
       ctx: input.ctx,
-      handoffContext: input.handoffContext,
-    });
-    const unlockedIds = new Set(
-      contextPack.notes
-        .filter((n) => n.isLocked && n.unlockedContent)
-        .map((n) => n.id),
-    );
-
-    const lockedIds = new Set(
-      contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
-    );
-
-    const createdNoteIds: number[] = [];
-    const updatedNoteIds: number[] = [];
-    const deletedNoteIds: number[] = [];
-    const blockedNoteIds: number[] = [];
-
-    // The notes this plan may change, as they are now — captured before the loop
-    // touches any of them, so an edit can be rolled back. See `beforeImage.ts`.
-    //
-    // Locked notes are read here even though their content is otherwise withheld:
-    // the plan can only reach one that the user unlocked for this turn, and a
-    // rollback that skipped locked notes would restore some of a plan and not the
-    // rest without saying so. The image lives on an apply row the owner alone can
-    // read, and is culled with it.
-    const touchedNoteIds = [
-      ...new Set(
-        plan.operations
-          .filter((op) => op.type === "update" || op.type === "delete")
-          .map((op) => (op as { noteId: number }).noteId),
-      ),
-    ];
-
-    const beforeNotes = touchedNoteIds.length
-      ? await input.ctx.db
-          .select({
-            id: stickyNotes.id,
-            title: stickyNotes.title,
-            content: stickyNotes.content,
-          })
-          .from(stickyNotes)
-          .where(
-            and(
-              inArray(stickyNotes.id, touchedNoteIds),
-              eq(stickyNotes.createdById, userId),
-            ),
-          )
-      : [];
-
-    const beforeImage = buildBeforeImage({ notes: beforeNotes });
-
-    for (const op of plan.operations) {
-      if (op.type === "create") {
-        const inserted = await input.ctx.db
-          .insert(stickyNotes)
-          .values({
-            content: op.content,
-            createdById: userId,
-            shareStatus: "private",
-          })
-          .returning({ id: stickyNotes.id });
-        if (inserted[0]?.id) createdNoteIds.push(inserted[0].id);
-        continue;
-      }
-
-      if (op.type === "update") {
-        if (op.requiresUnlocked && !unlockedIds.has(op.noteId)) {
-          blockedNoteIds.push(op.noteId);
-          continue;
-        }
-
-        await input.ctx.db
-          .update(stickyNotes)
-          .set({ content: op.nextContent })
-          .where(
-            and(
-              eq(stickyNotes.id, op.noteId),
-              eq(stickyNotes.createdById, userId),
-            ),
-          );
-        updatedNoteIds.push(op.noteId);
-        continue;
-      }
-
-      if (op.type === "delete") {
-        if (!op.dangerous) {
-          blockedNoteIds.push(op.noteId);
-          continue;
-        }
-
-        // Require unlocked handoff content for locked note deletes.
-        if (lockedIds.has(op.noteId) && !unlockedIds.has(op.noteId)) {
-          blockedNoteIds.push(op.noteId);
-          continue;
-        }
-
-        await input.ctx.db
-          .delete(stickyNotes)
-          .where(
-            and(
-              eq(stickyNotes.id, op.noteId),
-              eq(stickyNotes.createdById, userId),
-            ),
-          );
-        deletedNoteIds.push(op.noteId);
-      }
-    }
-
-    await input.ctx.db.insert(agentNotesVaultApplies).values({
-      draftId: draft.id,
-      userId,
-      planHash: draft.planHash,
-      resultJson: JSON.stringify({
-        createdNoteIds,
-        updatedNoteIds,
-        deletedNoteIds,
-        blockedNoteIds,
+      kind: "notes",
+      draftId: input.draftId,
+      userId: requireUserId(input.ctx),
+      run: (ctx) => applyNotesPlanLocked({ ...input, ctx }),
+      replay: (json) => ({
+        applied: true as const,
+        results: JSON.parse(json) as NotesVaultApplyOutput["results"],
       }),
-      beforeJson: JSON.stringify(beforeImage),
     });
-
-    await input.ctx.db
-      .update(agentNotesVaultDrafts)
-      .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
-      .where(eq(agentNotesVaultDrafts.id, draft.id));
-
-    return {
-      applied: true as const,
-      results: {
-        createdNoteIds,
-        updatedNoteIds,
-        deletedNoteIds,
-        blockedNoteIds,
-      },
-    };
   },
 
   // ---------------------------------------------------------------------------

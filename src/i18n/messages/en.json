@@ -2597,7 +2597,7 @@
       "deleteForEveryone": "Delete for everyone"
     },
     "noOrgChanges": "No organization changes needed.",
-    "orgReviewThenConfirm": "Review the changes below, then confirm. Organization changes cannot be undone.",
+    "orgReviewThenConfirm": "Review the changes below, then confirm. You can undo role, permission and invite changes for 10 minutes after applying.",
     "orgRoleOps": "{count} role change(s)",
     "orgPermissionOps": "{count} permission change(s)",
     "orgRemovalOps": "{count} member removal(s)",
@@ -2620,7 +2620,8 @@
     "confirmProjectChanges": "Confirm project changes",
     "applyProjectChanges": "Apply project changes",
     "autoApplied": "{name} saved {count, plural, one {# change} other {# changes}} without asking, as you chose in Settings → AI. You can undo it for the next 10 minutes.",
-    "handoffFailed": "{name} could not draft its part of this request. Ask it again on its own."
+    "handoffFailed": "{name} could not draft its part of this request. Ask it again on its own.",
+    "orgRemovalNoUndo": "Removing a member cannot be undone."
   },
   "onboarding": {
     "welcome": {

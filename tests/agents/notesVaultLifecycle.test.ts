@@ -50,11 +50,20 @@ function makeDb(draft: DraftRow | null) {
     then: (resolve: (v: unknown) => unknown) => Promise.resolve(rows).then(resolve),
   });
 
+  const draftRows = () => Promise.resolve(state.draft ? [state.draft] : []);
+
   const db = {
+    // The apply runs in one transaction (`planGateway.ts`); here it is the
+    // same object, since nothing in these tests rolls back.
+    transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: () => Promise.resolve(state.draft ? [state.draft] : []),
+          limit: draftRows,
+          // The row lock the gateway takes on the draft.
+          for: draftRows,
+          // Reads with neither, such as the after-image, find nothing here.
+          then: (resolve: (v: unknown) => unknown) => Promise.resolve([]).then(resolve),
         }),
       }),
     }),

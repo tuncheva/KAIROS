@@ -20,6 +20,7 @@ import { and, eq, gte, inArray } from "drizzle-orm";
 import type { db as Database } from "~/server/db";
 import { notifications, users } from "~/server/db/schema";
 import { createLogger } from "~/server/logger";
+import { afterCommit, outsideTransaction } from "~/server/db/afterCommit";
 import { emitNotification } from "~/server/ws/emit";
 import { schedulePush } from "./push";
 
@@ -228,26 +229,30 @@ export async function notify(input: NotifyInput): Promise<NotifyResult> {
 
     // Emitted after the row exists, so a client that reacts by refetching finds
     // it. The reverse order produced a bell that briefly showed a count of one
-    // over an empty list.
-    emitNotification(input.userId, {
-      id: row.id,
-      type: input.type,
-      title: input.title,
-      message: input.message,
-      link: input.link ?? null,
-    });
-
-    // After the response: the lock-screen copy must never hold up the mutation
-    // that caused it (see `schedulePush` for why not a bare `void`).
-    schedulePush(input.db, [
-      {
-        userId: input.userId,
-        notificationId: row.id,
+    // over an empty list. Inside an agent's apply transaction, "exists" means
+    // committed, so both the frame and the push wait for it (`afterCommit`).
+    const pushDb = outsideTransaction(input.db);
+    afterCommit(() => {
+      emitNotification(input.userId, {
+        id: row.id,
+        type: input.type,
         title: input.title,
         message: input.message,
         link: input.link ?? null,
-      },
-    ]);
+      });
+
+      // After the response: the lock-screen copy must never hold up the mutation
+      // that caused it (see `schedulePush` for why not a bare `void`).
+      schedulePush(pushDb, [
+        {
+          userId: input.userId,
+          notificationId: row.id,
+          title: input.title,
+          message: input.message,
+          link: input.link ?? null,
+        },
+      ]);
+    });
 
     return { delivered: true, id: row.id };
   } catch (err) {
@@ -302,26 +307,30 @@ export async function notifyMany(input: {
       )
       .returning({ id: notifications.id, userId: notifications.userId });
 
-    for (const row of rows) {
-      emitNotification(row.userId, {
-        id: row.id,
-        type: input.type,
-        title: input.title,
-        message: input.message,
-        link: input.link ?? null,
-      });
-    }
+    // See `notify`: frames and pushes wait for the apply transaction, if any.
+    const pushDb = outsideTransaction(input.db);
+    afterCommit(() => {
+      for (const row of rows) {
+        emitNotification(row.userId, {
+          id: row.id,
+          type: input.type,
+          title: input.title,
+          message: input.message,
+          link: input.link ?? null,
+        });
+      }
 
-    schedulePush(
-      input.db,
-      rows.map((row) => ({
-        userId: row.userId,
-        notificationId: row.id,
-        title: input.title,
-        message: input.message,
-        link: input.link ?? null,
-      })),
-    );
+      schedulePush(
+        pushDb,
+        rows.map((row) => ({
+          userId: row.userId,
+          notificationId: row.id,
+          title: input.title,
+          message: input.message,
+          link: input.link ?? null,
+        })),
+      );
+    });
 
     return { delivered: rows.length, suppressed: recipients.length - rows.length };
   } catch (err) {

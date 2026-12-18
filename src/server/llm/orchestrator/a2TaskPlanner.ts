@@ -10,7 +10,12 @@
 import { TRPCError } from "@trpc/server";
 import crypto from "node:crypto";
 
-import { buildBeforeImage } from "~/server/llm/beforeImage";
+import {
+  MAX_AFTER_ROWS,
+  TASK_BEFORE_FIELDS,
+  buildBeforeImage,
+  snapshotRow,
+} from "~/server/llm/beforeImage";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { TRPCContext } from "~/server/api/trpc";
@@ -68,6 +73,7 @@ import {
   notifyTaskDetailsChanged,
   notifyTaskStatusChanged,
 } from "~/server/notifications/workNotices";
+import { applyOnce } from "~/server/llm/planGateway";
 
 type TaskRowForNotice = {
   id: number;
@@ -364,6 +370,643 @@ export function a2DraftMessages(
   ];
 }
 
+/**
+ * The apply itself, run by `applyOnce` inside a transaction that holds the
+ * draft row locked, with `input.ctx.db` bound to that transaction.
+ */
+async function applyTaskPlanLocked(input: {
+  ctx: TRPCContext;
+  draftId: string;
+  confirmationToken: string;
+}): Promise<{
+  applied: true;
+  results: {
+    createdTaskIds: number[];
+    updatedTaskIds: number[];
+    statusChangedTaskIds: number[];
+    deletedTaskIds: number[];
+  };
+}> {
+  const userId = requireUserId(input.ctx);
+
+  const payload = readConfirmationToken(input.confirmationToken);
+  if (payload.userId !== userId || payload.draftId !== input.draftId) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Confirmation token does not match user/draft",
+    });
+  }
+  if (Date.now() > payload.expiresAt) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token expired",
+    });
+  }
+
+  const [draft] = await input.ctx.db
+    .select({
+      id: agentTaskPlannerDrafts.id,
+      userId: agentTaskPlannerDrafts.userId,
+      projectId: agentTaskPlannerDrafts.projectId,
+      orgId: agentTaskPlannerDrafts.orgId,
+      planJson: agentTaskPlannerDrafts.planJson,
+      planHash: agentTaskPlannerDrafts.planHash,
+      status: agentTaskPlannerDrafts.status,
+      confirmationToken: agentTaskPlannerDrafts.confirmationToken,
+    })
+    .from(agentTaskPlannerDrafts)
+    .where(eq(agentTaskPlannerDrafts.id, input.draftId))
+    .limit(1);
+
+  if (!draft)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+  if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
+  if (draft.status !== "confirmed") {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Draft is not applicable (status=${draft.status})`,
+    });
+  }
+  if (draft.planHash !== payload.planHash) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Plan hash mismatch",
+    });
+  }
+  if (draft.confirmationToken !== input.confirmationToken) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token mismatch",
+    });
+  }
+
+  const plan = TaskPlanDraftSchema.parse(
+    JSON.parse(draft.planJson) as unknown,
+  );
+
+  // Determine if this is a cross-project draft (orgId is set, projectId is null).
+  const isCrossProject = draft.orgId !== null && draft.projectId === null;
+
+  // Scope is enforced again here, against the settings as they are now — an
+  // admin may have narrowed it after the draft was made. Loaded with the
+  // throwing variant: if the scope cannot be read, nothing is written.
+  const taskScope = (await loadAgentConfigSource(input.ctx, userId)).settings[
+    "task_planner.scope"
+  ];
+
+  // `plan.scope.projectId` round-trips through the LLM's JSON output, so it is
+  // not a trusted value. `draft.projectId` is the column this server wrote at
+  // draft time and is the only authority for where writes may land. They should
+  // always agree (for single-project plans); a mismatch means the plan was
+  // tampered with or the model rewrote the scope, and either way we refuse.
+  const targetProjectId = draft.projectId;
+  if (!isCrossProject && plan.scope.projectId !== targetProjectId) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "Plan scope does not match the project this draft was created for",
+    });
+  }
+
+  const createdTaskIds: number[] = [];
+  const updatedTaskIds: number[] = [];
+  const statusChangedTaskIds: number[] = [];
+  const deletedTaskIds: number[] = [];
+  /** Operations that were refused because the user lacks project permission. */
+  const refused: Array<{ kind: string; taskId?: number; reason: string }> = [];
+  /** Captured before-image for undo support; empty for cross-project drafts. */
+  let storedBeforeImage = buildBeforeImage({ tasks: [] });
+
+  if (isCrossProject) {
+    // Cross-project apply: group operations by their per-operation projectId field,
+    // check permissions per group, and skip refused groups rather than aborting all.
+    const projectGroups = new Map<number, {
+      creates: typeof plan.creates;
+      updates: typeof plan.updates;
+      statusChanges: typeof plan.statusChanges;
+      deletes: typeof plan.deletes;
+    }>();
+
+    const getGroup = (pid: number) => {
+      let g = projectGroups.get(pid);
+      if (!g) {
+        g = { creates: [], updates: [], statusChanges: [], deletes: [] };
+        projectGroups.set(pid, g);
+      }
+      return g;
+    };
+
+    for (const c of plan.creates) {
+      if (c.projectId) getGroup(c.projectId).creates.push(c);
+    }
+    for (const u of plan.updates) {
+      if (u.projectId) getGroup(u.projectId).updates.push(u);
+    }
+    for (const s of plan.statusChanges) {
+      if (s.projectId) getGroup(s.projectId).statusChanges.push(s);
+    }
+    for (const d of plan.deletes) {
+      if (d.projectId) getGroup(d.projectId).deletes.push(d);
+    }
+
+    for (const [pid, group] of projectGroups) {
+      if (!inProjectScope(taskScope, pid)) {
+        const reason = `Project ${pid} is outside the projects this agent may change`;
+        for (const _create of group.creates) refused.push({ kind: "create", reason });
+        for (const u of group.updates) refused.push({ kind: "update", taskId: u.taskId, reason });
+        for (const s of group.statusChanges) {
+          refused.push({ kind: "statusChange", taskId: s.taskId, reason });
+        }
+        for (const d of group.deletes) refused.push({ kind: "delete", taskId: d.taskId, reason });
+        continue;
+      }
+
+      // Per-project permission check
+      try {
+        if (group.creates.length > 0) {
+          await assertProjectPermission(input.ctx, pid, "canAssignTasks");
+        }
+        if (group.updates.length > 0 || group.statusChanges.length > 0) {
+          await assertProjectPermission(input.ctx, pid, "canEditProjects");
+        }
+        if (group.deletes.length > 0) {
+          await assertProjectPermission(input.ctx, pid, "canDeleteTasks");
+        }
+        await assertProjectAccess(input.ctx, pid, "write");
+      } catch {
+        // Permission denied for this project — refuse all ops in this group
+        for (const c of group.creates) {
+          refused.push({ kind: "create", reason: `No permission on project ${pid}` });
+        }
+        for (const u of group.updates) {
+          refused.push({ kind: "update", taskId: u.taskId, reason: `No permission on project ${pid}` });
+        }
+        for (const s of group.statusChanges) {
+          refused.push({ kind: "statusChange", taskId: s.taskId, reason: `No permission on project ${pid}` });
+        }
+        for (const d of group.deletes) {
+          refused.push({ kind: "delete", taskId: d.taskId, reason: `No permission on project ${pid}` });
+        }
+        continue;
+      }
+
+      const noticeBefore = await loadTasksForNotice(input.ctx, pid, group);
+      const noticeCreated: Array<{ title: string; assignedToId: string | null }> = [];
+
+      // Apply creates for this project
+      for (const c of group.creates) {
+        const existing = await input.ctx.db
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.projectId, pid),
+              eq(tasks.clientRequestId, c.clientRequestId),
+            ),
+          )
+          .limit(1);
+
+        if (existing[0]?.id) {
+          createdTaskIds.push(existing[0].id);
+          continue;
+        }
+
+        const inserted = await input.ctx.db
+          .insert(tasks)
+          .values({
+            title: c.title,
+            description: c.description,
+            projectId: pid,
+            priority: c.priority,
+            assignedToId: c.assignedToId ?? null,
+            dueDate: c.dueDate ? new Date(c.dueDate) : null,
+            orderIndex: c.orderIndex ?? 0,
+            createdById: userId,
+            lastEditedById: userId,
+            lastEditedAt: new Date(),
+            clientRequestId: c.clientRequestId,
+          })
+          .returning({ id: tasks.id });
+
+        if (inserted[0]?.id) {
+          createdTaskIds.push(inserted[0].id);
+          noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
+          await input.ctx.db.insert(taskActivityLog).values({
+            taskId: inserted[0].id,
+            userId,
+            action: "created",
+            newValue: "Task created",
+          });
+        }
+      }
+
+      // Apply updates for this project
+      for (const u of group.updates) {
+        await input.ctx.db
+          .update(tasks)
+          .set({
+            ...u.patch,
+            assignedToId: "assignedToId" in u.patch ? (u.patch.assignedToId ?? null) : undefined,
+            dueDate: "dueDate" in u.patch ? (u.patch.dueDate ? new Date(u.patch.dueDate) : null) : undefined,
+            lastEditedById: userId,
+            lastEditedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(tasks.id, u.taskId), eq(tasks.projectId, pid)));
+        updatedTaskIds.push(u.taskId);
+        await input.ctx.db.insert(taskActivityLog).values({
+          taskId: u.taskId,
+          userId,
+          action: "updated",
+          newValue: "Task updated",
+        });
+      }
+
+      // Apply status changes for this project
+      for (const s of group.statusChanges) {
+        await input.ctx.db
+          .update(tasks)
+          .set({
+            status: s.status,
+            completedAt: s.status === "completed" ? new Date() : null,
+            completedById: s.status === "completed" ? userId : null,
+            completionNote: s.status === "completed" ? undefined : null,
+            lastEditedById: userId,
+            lastEditedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(tasks.id, s.taskId), eq(tasks.projectId, pid)));
+        statusChangedTaskIds.push(s.taskId);
+        await input.ctx.db.insert(taskActivityLog).values({
+          taskId: s.taskId,
+          userId,
+          action: "status_changed",
+          newValue: s.status,
+        });
+      }
+
+      // Apply deletes for this project
+      for (const d of group.deletes) {
+        if (!d.dangerous) continue;
+        await input.ctx.db
+          .delete(tasks)
+          .where(and(eq(tasks.id, d.taskId), eq(tasks.projectId, pid)));
+        deletedTaskIds.push(d.taskId);
+      }
+
+      await notifyAppliedTaskOps(input.ctx, {
+        actorId: userId,
+        projectId: pid,
+        before: noticeBefore,
+        created: noticeCreated,
+        updates: group.updates,
+        statusChanges: group.statusChanges,
+        deletes: group.deletes,
+      });
+    }
+  } else {
+    // Single-project apply — original path
+
+    // A non-cross-project draft must have a projectId.
+    if (targetProjectId === null || targetProjectId === undefined) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Draft has no project — cannot apply",
+      });
+    }
+    // Safe to narrow after the guard above.
+    const singleProjectId: number = targetProjectId;
+
+  if (!inProjectScope(taskScope, singleProjectId)) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "This project is outside the projects this agent may change.",
+    });
+  }
+
+  // Re-check access at apply time: membership or collaborator permission may
+  // have been revoked between draft and apply.
+  //
+  // Checked per operation kind rather than as a single "write" grant, so a plan
+  // that includes deletions needs `canDeleteTasks` exactly as `task.delete`
+  // does. Otherwise the agent would be a way to launder a capability the caller
+  // does not have.
+  if (plan.creates.length > 0) {
+    await assertProjectPermission(
+      input.ctx,
+      singleProjectId,
+      "canAssignTasks",
+    );
+  }
+  if (plan.updates.length > 0 || plan.statusChanges.length > 0) {
+    await assertProjectPermission(
+      input.ctx,
+      singleProjectId,
+      "canEditProjects",
+    );
+  }
+  if (plan.deletes.length > 0) {
+    await assertProjectPermission(
+      input.ctx,
+      singleProjectId,
+      "canDeleteTasks",
+    );
+  }
+  // An empty plan still needs basic write access to be a legitimate request.
+  await assertProjectAccess(input.ctx, singleProjectId, "write");
+
+  // Read the rows this plan is about to change, *before* changing them.
+  //
+  // This is the whole of what makes undo a rollback rather than a delete of
+  // whatever was created: the apply row previously recorded which ids were
+  // touched and never what they held, so an edit had nothing to restore from.
+  //
+  // Read inside the apply's transaction (`planGateway.ts`), so the image and
+  // the changes below either both land or neither does.
+  const touchedIds = [
+    ...plan.updates.map((u) => u.taskId),
+    ...plan.statusChanges.map((c) => c.taskId),
+    ...plan.deletes.filter((d) => d.dangerous).map((d) => d.taskId),
+  ];
+
+  const beforeRows = touchedIds.length
+    ? await input.ctx.db
+        .select({
+          id: tasks.id,
+          title: tasks.title,
+          description: tasks.description,
+          status: tasks.status,
+          priority: tasks.priority,
+          assignedToId: tasks.assignedToId,
+          dueDate: tasks.dueDate,
+          orderIndex: tasks.orderIndex,
+          completedAt: tasks.completedAt,
+          completedById: tasks.completedById,
+          completionNote: tasks.completionNote,
+        })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.id, [...new Set(touchedIds)]),
+            // Scoped to the project being applied to, like every other
+            // statement here. An apply row must not become a way to read a task
+            // from somewhere else.
+            eq(tasks.projectId, singleProjectId),
+          ),
+        )
+    : [];
+
+  storedBeforeImage = buildBeforeImage({
+    tasks: beforeRows.map((r) => ({
+      ...r,
+      dueDate: r.dueDate ? r.dueDate.toISOString() : null,
+      completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+    })),
+  });
+
+  const noticeBefore = await loadTasksForNotice(input.ctx, singleProjectId, plan);
+  const noticeCreated: Array<{ title: string; assignedToId: string | null }> = [];
+
+  // Apply creates with idempotency.
+  for (const c of plan.creates) {
+    // idempotency: if a task already exists with this clientRequestId, skip create.
+    const existing = await input.ctx.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.projectId, singleProjectId),
+          eq(tasks.clientRequestId, c.clientRequestId),
+        ),
+      )
+      .limit(1);
+
+    if (existing[0]?.id) {
+      createdTaskIds.push(existing[0].id);
+      continue;
+    }
+
+    const inserted = await input.ctx.db
+      .insert(tasks)
+      .values({
+        title: c.title,
+        description: c.description,
+        projectId: singleProjectId,
+        priority: c.priority,
+        assignedToId: c.assignedToId ?? null,
+        dueDate: c.dueDate ? new Date(c.dueDate) : null,
+        orderIndex: c.orderIndex ?? 0,
+        createdById: userId,
+        lastEditedById: userId,
+        lastEditedAt: new Date(),
+        clientRequestId: c.clientRequestId,
+      })
+      .returning({ id: tasks.id });
+
+    if (inserted[0]?.id) {
+      createdTaskIds.push(inserted[0].id);
+      noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
+      await input.ctx.db.insert(taskActivityLog).values({
+        taskId: inserted[0].id,
+        userId,
+        action: "created",
+        newValue: "Task created",
+      });
+    }
+  }
+
+  // Apply updates/status changes/deletes (best-effort). These operations are not idempotent via clientRequestId
+  // right now; they rely on taskId.
+  for (const u of plan.updates) {
+    await input.ctx.db
+      .update(tasks)
+      .set({
+        ...u.patch,
+        assignedToId:
+          "assignedToId" in u.patch
+            ? (u.patch.assignedToId ?? null)
+            : undefined,
+        dueDate:
+          "dueDate" in u.patch
+            ? u.patch.dueDate
+              ? new Date(u.patch.dueDate)
+              : null
+            : undefined,
+        lastEditedById: userId,
+        lastEditedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(tasks.id, u.taskId), eq(tasks.projectId, singleProjectId)),
+      );
+    updatedTaskIds.push(u.taskId);
+    await input.ctx.db.insert(taskActivityLog).values({
+      taskId: u.taskId,
+      userId,
+      action: "updated",
+      newValue: "Task updated",
+    });
+  }
+
+  for (const s of plan.statusChanges) {
+    await input.ctx.db
+      .update(tasks)
+      .set({
+        status: s.status,
+        completedAt: s.status === "completed" ? new Date() : null,
+        completedById: s.status === "completed" ? userId : null,
+        // When a task is un-completed by the planner, clear any completion note.
+        completionNote: s.status === "completed" ? undefined : null,
+        lastEditedById: userId,
+        lastEditedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(tasks.id, s.taskId), eq(tasks.projectId, singleProjectId)),
+      );
+    statusChangedTaskIds.push(s.taskId);
+    await input.ctx.db.insert(taskActivityLog).values({
+      taskId: s.taskId,
+      userId,
+      action: "status_changed",
+      newValue: s.status,
+    });
+  }
+
+  for (const d of plan.deletes) {
+    if (!d.dangerous) continue;
+    await input.ctx.db
+      .delete(tasks)
+      .where(
+        and(eq(tasks.id, d.taskId), eq(tasks.projectId, singleProjectId)),
+      );
+    deletedTaskIds.push(d.taskId);
+  }
+
+  await notifyAppliedTaskOps(input.ctx, {
+    actorId: userId,
+    projectId: singleProjectId,
+    before: noticeBefore,
+    created: noticeCreated,
+    updates: plan.updates,
+    statusChanges: plan.statusChanges,
+    deletes: plan.deletes,
+  });
+
+  // Apply comments. Each comment is verified to belong to the target project
+  // before insertion — the model should only reference task ids it was shown in
+  // the context pack, but we re-check to prevent a hallucinated id from
+  // landing a comment on a task in a different project.
+  for (const c of plan.comments ?? []) {
+    const [belongs] = await input.ctx.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.id, c.taskId), eq(tasks.projectId, singleProjectId)))
+      .limit(1);
+
+    if (!belongs) continue;
+
+    await input.ctx.db.insert(taskComments).values({
+      taskId: c.taskId,
+      content: c.content,
+      createdById: userId,
+    });
+  }
+  } // end else (single-project path)
+
+  // Apply task dependencies — shared across both single and cross-project paths.
+  // For each dependency op, verify both task IDs are visible to this user.
+  for (const dep of plan.dependencies ?? []) {
+    // Verify both tasks exist and the user can read them (i.e. can read their projects)
+    const taskRows = await input.ctx.db
+      .select({ id: tasks.id, projectId: tasks.projectId })
+      .from(tasks)
+      .where(inArray(tasks.id, [dep.blockedTaskId, dep.blockingTaskId]));
+
+    if (taskRows.length < 2) continue; // one or both tasks not found
+
+    const projectIdsToCheck = [...new Set(taskRows.map((r) => r.projectId))];
+    let accessible = true;
+    for (const pid of projectIdsToCheck) {
+      try {
+        await assertProjectAccess(input.ctx, pid, "read");
+      } catch {
+        accessible = false;
+        break;
+      }
+    }
+    if (!accessible) continue;
+
+    await input.ctx.db
+      .insert(taskDependencies)
+      .values({
+        blockedTaskId: dep.blockedTaskId,
+        blockingTaskId: dep.blockingTaskId,
+        createdById: userId,
+      })
+      .onConflictDoNothing();
+  }
+
+  // The created and edited tasks as this apply leaves them: undo deletes or
+  // restores only those nobody has changed since (APPLY-7).
+  const editedIds = [
+    ...new Set([...createdTaskIds, ...updatedTaskIds, ...statusChangedTaskIds]),
+  ].filter((id) => !deletedTaskIds.includes(id));
+  if (!storedBeforeImage.truncated && editedIds.length <= MAX_AFTER_ROWS && editedIds.length) {
+    const afterRows = await input.ctx.db
+      .select({
+        id: tasks.id,
+        title: tasks.title,
+        description: tasks.description,
+        status: tasks.status,
+        priority: tasks.priority,
+        assignedToId: tasks.assignedToId,
+        dueDate: tasks.dueDate,
+        orderIndex: tasks.orderIndex,
+        completedAt: tasks.completedAt,
+        completedById: tasks.completedById,
+        completionNote: tasks.completionNote,
+      })
+      .from(tasks)
+      .where(inArray(tasks.id, editedIds));
+    storedBeforeImage.after = {
+      tasks: afterRows.map((r) => snapshotRow(r, TASK_BEFORE_FIELDS)),
+    };
+  }
+
+  const resultJson = JSON.stringify({
+    createdTaskIds,
+    updatedTaskIds,
+    statusChangedTaskIds,
+    deletedTaskIds,
+    ...(refused.length ? { refused } : {}),
+  });
+
+  await input.ctx.db.insert(agentTaskPlannerApplies).values({
+    draftId: draft.id,
+    userId,
+    projectId: draft.projectId,
+    planHash: draft.planHash,
+    resultJson,
+    beforeJson: JSON.stringify(storedBeforeImage),
+  });
+
+  await input.ctx.db
+    .update(agentTaskPlannerDrafts)
+    .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
+    .where(eq(agentTaskPlannerDrafts.id, draft.id));
+
+  return {
+    applied: true as const,
+    results: {
+      createdTaskIds,
+      updatedTaskIds,
+      statusChangedTaskIds,
+      deletedTaskIds,
+    },
+  };
+}
+
 export const a2TaskPlanner = {
   async taskPlannerDraft(input: {
     ctx: TRPCContext;
@@ -652,7 +1295,7 @@ export const a2TaskPlanner = {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<{
+}): Promise<{
     applied: true;
     results: {
       createdTaskIds: number[];
@@ -661,600 +1304,32 @@ export const a2TaskPlanner = {
       deletedTaskIds: number[];
     };
   }> {
-    const userId = requireUserId(input.ctx);
-
-    const payload = readConfirmationToken(input.confirmationToken);
-    if (payload.userId !== userId || payload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Confirmation token does not match user/draft",
-      });
-    }
-    if (Date.now() > payload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
-    }
-
-    const [draft] = await input.ctx.db
-      .select({
-        id: agentTaskPlannerDrafts.id,
-        userId: agentTaskPlannerDrafts.userId,
-        projectId: agentTaskPlannerDrafts.projectId,
-        orgId: agentTaskPlannerDrafts.orgId,
-        planJson: agentTaskPlannerDrafts.planJson,
-        planHash: agentTaskPlannerDrafts.planHash,
-        status: agentTaskPlannerDrafts.status,
-        confirmationToken: agentTaskPlannerDrafts.confirmationToken,
-      })
-      .from(agentTaskPlannerDrafts)
-      .where(eq(agentTaskPlannerDrafts.id, input.draftId))
-      .limit(1);
-
-    if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
-    if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
-    if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
-    }
-    if (draft.planHash !== payload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan hash mismatch",
-      });
-    }
-    if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
-    }
-
-    const plan = TaskPlanDraftSchema.parse(
-      JSON.parse(draft.planJson) as unknown,
-    );
-
-    // Determine if this is a cross-project draft (orgId is set, projectId is null).
-    const isCrossProject = draft.orgId !== null && draft.projectId === null;
-
-    // Scope is enforced again here, against the settings as they are now — an
-    // admin may have narrowed it after the draft was made. Loaded with the
-    // throwing variant: if the scope cannot be read, nothing is written.
-    const taskScope = (await loadAgentConfigSource(input.ctx, userId)).settings[
-      "task_planner.scope"
-    ];
-
-    // `plan.scope.projectId` round-trips through the LLM's JSON output, so it is
-    // not a trusted value. `draft.projectId` is the column this server wrote at
-    // draft time and is the only authority for where writes may land. They should
-    // always agree (for single-project plans); a mismatch means the plan was
-    // tampered with or the model rewrote the scope, and either way we refuse.
-    const targetProjectId = draft.projectId;
-    if (!isCrossProject && plan.scope.projectId !== targetProjectId) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message:
-          "Plan scope does not match the project this draft was created for",
-      });
-    }
-
-    const createdTaskIds: number[] = [];
-    const updatedTaskIds: number[] = [];
-    const statusChangedTaskIds: number[] = [];
-    const deletedTaskIds: number[] = [];
-    /** Operations that were refused because the user lacks project permission. */
-    const refused: Array<{ kind: string; taskId?: number; reason: string }> = [];
-    /** Captured before-image for undo support; empty for cross-project drafts. */
-    let storedBeforeImage = buildBeforeImage({ tasks: [] });
-
-    if (isCrossProject) {
-      // Cross-project apply: group operations by their per-operation projectId field,
-      // check permissions per group, and skip refused groups rather than aborting all.
-      const projectGroups = new Map<number, {
-        creates: typeof plan.creates;
-        updates: typeof plan.updates;
-        statusChanges: typeof plan.statusChanges;
-        deletes: typeof plan.deletes;
-      }>();
-
-      const getGroup = (pid: number) => {
-        let g = projectGroups.get(pid);
-        if (!g) {
-          g = { creates: [], updates: [], statusChanges: [], deletes: [] };
-          projectGroups.set(pid, g);
-        }
-        return g;
-      };
-
-      for (const c of plan.creates) {
-        if (c.projectId) getGroup(c.projectId).creates.push(c);
-      }
-      for (const u of plan.updates) {
-        if (u.projectId) getGroup(u.projectId).updates.push(u);
-      }
-      for (const s of plan.statusChanges) {
-        if (s.projectId) getGroup(s.projectId).statusChanges.push(s);
-      }
-      for (const d of plan.deletes) {
-        if (d.projectId) getGroup(d.projectId).deletes.push(d);
-      }
-
-      for (const [pid, group] of projectGroups) {
-        if (!inProjectScope(taskScope, pid)) {
-          const reason = `Project ${pid} is outside the projects this agent may change`;
-          for (const _create of group.creates) refused.push({ kind: "create", reason });
-          for (const u of group.updates) refused.push({ kind: "update", taskId: u.taskId, reason });
-          for (const s of group.statusChanges) {
-            refused.push({ kind: "statusChange", taskId: s.taskId, reason });
-          }
-          for (const d of group.deletes) refused.push({ kind: "delete", taskId: d.taskId, reason });
-          continue;
-        }
-
-        // Per-project permission check
-        try {
-          if (group.creates.length > 0) {
-            await assertProjectPermission(input.ctx, pid, "canAssignTasks");
-          }
-          if (group.updates.length > 0 || group.statusChanges.length > 0) {
-            await assertProjectPermission(input.ctx, pid, "canEditProjects");
-          }
-          if (group.deletes.length > 0) {
-            await assertProjectPermission(input.ctx, pid, "canDeleteTasks");
-          }
-          await assertProjectAccess(input.ctx, pid, "write");
-        } catch {
-          // Permission denied for this project — refuse all ops in this group
-          for (const c of group.creates) {
-            refused.push({ kind: "create", reason: `No permission on project ${pid}` });
-          }
-          for (const u of group.updates) {
-            refused.push({ kind: "update", taskId: u.taskId, reason: `No permission on project ${pid}` });
-          }
-          for (const s of group.statusChanges) {
-            refused.push({ kind: "statusChange", taskId: s.taskId, reason: `No permission on project ${pid}` });
-          }
-          for (const d of group.deletes) {
-            refused.push({ kind: "delete", taskId: d.taskId, reason: `No permission on project ${pid}` });
-          }
-          continue;
-        }
-
-        const noticeBefore = await loadTasksForNotice(input.ctx, pid, group);
-        const noticeCreated: Array<{ title: string; assignedToId: string | null }> = [];
-
-        // Apply creates for this project
-        for (const c of group.creates) {
-          const existing = await input.ctx.db
-            .select({ id: tasks.id })
-            .from(tasks)
-            .where(
-              and(
-                eq(tasks.projectId, pid),
-                eq(tasks.clientRequestId, c.clientRequestId),
-              ),
-            )
-            .limit(1);
-
-          if (existing[0]?.id) {
-            createdTaskIds.push(existing[0].id);
-            continue;
-          }
-
-          const inserted = await input.ctx.db
-            .insert(tasks)
-            .values({
-              title: c.title,
-              description: c.description,
-              projectId: pid,
-              priority: c.priority,
-              assignedToId: c.assignedToId ?? null,
-              dueDate: c.dueDate ? new Date(c.dueDate) : null,
-              orderIndex: c.orderIndex ?? 0,
-              createdById: userId,
-              lastEditedById: userId,
-              lastEditedAt: new Date(),
-              clientRequestId: c.clientRequestId,
-            })
-            .returning({ id: tasks.id });
-
-          if (inserted[0]?.id) {
-            createdTaskIds.push(inserted[0].id);
-            noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
-            await input.ctx.db.insert(taskActivityLog).values({
-              taskId: inserted[0].id,
-              userId,
-              action: "created",
-              newValue: "Task created",
-            });
-          }
-        }
-
-        // Apply updates for this project
-        for (const u of group.updates) {
-          await input.ctx.db
-            .update(tasks)
-            .set({
-              ...u.patch,
-              assignedToId: "assignedToId" in u.patch ? (u.patch.assignedToId ?? null) : undefined,
-              dueDate: "dueDate" in u.patch ? (u.patch.dueDate ? new Date(u.patch.dueDate) : null) : undefined,
-              lastEditedById: userId,
-              lastEditedAt: new Date(),
-              updatedAt: new Date(),
-            })
-            .where(and(eq(tasks.id, u.taskId), eq(tasks.projectId, pid)));
-          updatedTaskIds.push(u.taskId);
-          await input.ctx.db.insert(taskActivityLog).values({
-            taskId: u.taskId,
-            userId,
-            action: "updated",
-            newValue: "Task updated",
-          });
-        }
-
-        // Apply status changes for this project
-        for (const s of group.statusChanges) {
-          await input.ctx.db
-            .update(tasks)
-            .set({
-              status: s.status,
-              completedAt: s.status === "completed" ? new Date() : null,
-              completedById: s.status === "completed" ? userId : null,
-              completionNote: s.status === "completed" ? undefined : null,
-              lastEditedById: userId,
-              lastEditedAt: new Date(),
-              updatedAt: new Date(),
-            })
-            .where(and(eq(tasks.id, s.taskId), eq(tasks.projectId, pid)));
-          statusChangedTaskIds.push(s.taskId);
-          await input.ctx.db.insert(taskActivityLog).values({
-            taskId: s.taskId,
-            userId,
-            action: "status_changed",
-            newValue: s.status,
-          });
-        }
-
-        // Apply deletes for this project
-        for (const d of group.deletes) {
-          if (!d.dangerous) continue;
-          await input.ctx.db
-            .delete(tasks)
-            .where(and(eq(tasks.id, d.taskId), eq(tasks.projectId, pid)));
-          deletedTaskIds.push(d.taskId);
-        }
-
-        await notifyAppliedTaskOps(input.ctx, {
-          actorId: userId,
-          projectId: pid,
-          before: noticeBefore,
-          created: noticeCreated,
-          updates: group.updates,
-          statusChanges: group.statusChanges,
-          deletes: group.deletes,
-        });
-      }
-    } else {
-      // Single-project apply — original path
-
-      // A non-cross-project draft must have a projectId.
-      if (targetProjectId === null || targetProjectId === undefined) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Draft has no project — cannot apply",
-        });
-      }
-      // Safe to narrow after the guard above.
-      const singleProjectId: number = targetProjectId;
-
-    if (!inProjectScope(taskScope, singleProjectId)) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "This project is outside the projects this agent may change.",
-      });
-    }
-
-    // Re-check access at apply time: membership or collaborator permission may
-    // have been revoked between draft and apply.
-    //
-    // Checked per operation kind rather than as a single "write" grant, so a plan
-    // that includes deletions needs `canDeleteTasks` exactly as `task.delete`
-    // does. Otherwise the agent would be a way to launder a capability the caller
-    // does not have.
-    if (plan.creates.length > 0) {
-      await assertProjectPermission(
-        input.ctx,
-        singleProjectId,
-        "canAssignTasks",
-      );
-    }
-    if (plan.updates.length > 0 || plan.statusChanges.length > 0) {
-      await assertProjectPermission(
-        input.ctx,
-        singleProjectId,
-        "canEditProjects",
-      );
-    }
-    if (plan.deletes.length > 0) {
-      await assertProjectPermission(
-        input.ctx,
-        singleProjectId,
-        "canDeleteTasks",
-      );
-    }
-    // An empty plan still needs basic write access to be a legitimate request.
-    await assertProjectAccess(input.ctx, singleProjectId, "write");
-
-    // Read the rows this plan is about to change, *before* changing them.
-    //
-    // This is the whole of what makes undo a rollback rather than a delete of
-    // whatever was created: the apply row previously recorded which ids were
-    // touched and never what they held, so an edit had nothing to restore from.
-    //
-    // Not inside a transaction, because the apply below is not one either. The
-    // consequence is bounded and worth stating: if the process dies mid-apply the
-    // image describes rows that were only partly changed. That is still strictly
-    // better than the nothing that was recorded before, and making the whole
-    // apply transactional is a separate change with its own failure modes.
-    const touchedIds = [
-      ...plan.updates.map((u) => u.taskId),
-      ...plan.statusChanges.map((c) => c.taskId),
-      ...plan.deletes.filter((d) => d.dangerous).map((d) => d.taskId),
-    ];
-
-    const beforeRows = touchedIds.length
-      ? await input.ctx.db
-          .select({
-            id: tasks.id,
-            title: tasks.title,
-            description: tasks.description,
-            status: tasks.status,
-            priority: tasks.priority,
-            assignedToId: tasks.assignedToId,
-            dueDate: tasks.dueDate,
-            orderIndex: tasks.orderIndex,
-            completedAt: tasks.completedAt,
-            completedById: tasks.completedById,
-            completionNote: tasks.completionNote,
-          })
-          .from(tasks)
-          .where(
-            and(
-              inArray(tasks.id, [...new Set(touchedIds)]),
-              // Scoped to the project being applied to, like every other
-              // statement here. An apply row must not become a way to read a task
-              // from somewhere else.
-              eq(tasks.projectId, singleProjectId),
-            ),
-          )
-      : [];
-
-    storedBeforeImage = buildBeforeImage({
-      tasks: beforeRows.map((r) => ({
-        ...r,
-        dueDate: r.dueDate ? r.dueDate.toISOString() : null,
-        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-      })),
-    });
-
-    const noticeBefore = await loadTasksForNotice(input.ctx, singleProjectId, plan);
-    const noticeCreated: Array<{ title: string; assignedToId: string | null }> = [];
-
-    // Apply creates with idempotency.
-    for (const c of plan.creates) {
-      // idempotency: if a task already exists with this clientRequestId, skip create.
-      const existing = await input.ctx.db
-        .select({ id: tasks.id })
-        .from(tasks)
-        .where(
-          and(
-            eq(tasks.projectId, singleProjectId),
-            eq(tasks.clientRequestId, c.clientRequestId),
-          ),
-        )
-        .limit(1);
-
-      if (existing[0]?.id) {
-        createdTaskIds.push(existing[0].id);
-        continue;
-      }
-
-      const inserted = await input.ctx.db
-        .insert(tasks)
-        .values({
-          title: c.title,
-          description: c.description,
-          projectId: singleProjectId,
-          priority: c.priority,
-          assignedToId: c.assignedToId ?? null,
-          dueDate: c.dueDate ? new Date(c.dueDate) : null,
-          orderIndex: c.orderIndex ?? 0,
-          createdById: userId,
-          lastEditedById: userId,
-          lastEditedAt: new Date(),
-          clientRequestId: c.clientRequestId,
-        })
-        .returning({ id: tasks.id });
-
-      if (inserted[0]?.id) {
-        createdTaskIds.push(inserted[0].id);
-        noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
-        await input.ctx.db.insert(taskActivityLog).values({
-          taskId: inserted[0].id,
-          userId,
-          action: "created",
-          newValue: "Task created",
-        });
-      }
-    }
-
-    // Apply updates/status changes/deletes (best-effort). These operations are not idempotent via clientRequestId
-    // right now; they rely on taskId.
-    for (const u of plan.updates) {
-      await input.ctx.db
-        .update(tasks)
-        .set({
-          ...u.patch,
-          assignedToId:
-            "assignedToId" in u.patch
-              ? (u.patch.assignedToId ?? null)
-              : undefined,
-          dueDate:
-            "dueDate" in u.patch
-              ? u.patch.dueDate
-                ? new Date(u.patch.dueDate)
-                : null
-              : undefined,
-          lastEditedById: userId,
-          lastEditedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(tasks.id, u.taskId), eq(tasks.projectId, singleProjectId)),
-        );
-      updatedTaskIds.push(u.taskId);
-      await input.ctx.db.insert(taskActivityLog).values({
-        taskId: u.taskId,
-        userId,
-        action: "updated",
-        newValue: "Task updated",
-      });
-    }
-
-    for (const s of plan.statusChanges) {
-      await input.ctx.db
-        .update(tasks)
-        .set({
-          status: s.status,
-          completedAt: s.status === "completed" ? new Date() : null,
-          completedById: s.status === "completed" ? userId : null,
-          // When a task is un-completed by the planner, clear any completion note.
-          completionNote: s.status === "completed" ? undefined : null,
-          lastEditedById: userId,
-          lastEditedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(tasks.id, s.taskId), eq(tasks.projectId, singleProjectId)),
-        );
-      statusChangedTaskIds.push(s.taskId);
-      await input.ctx.db.insert(taskActivityLog).values({
-        taskId: s.taskId,
-        userId,
-        action: "status_changed",
-        newValue: s.status,
-      });
-    }
-
-    for (const d of plan.deletes) {
-      if (!d.dangerous) continue;
-      await input.ctx.db
-        .delete(tasks)
-        .where(
-          and(eq(tasks.id, d.taskId), eq(tasks.projectId, singleProjectId)),
-        );
-      deletedTaskIds.push(d.taskId);
-    }
-
-    await notifyAppliedTaskOps(input.ctx, {
-      actorId: userId,
-      projectId: singleProjectId,
-      before: noticeBefore,
-      created: noticeCreated,
-      updates: plan.updates,
-      statusChanges: plan.statusChanges,
-      deletes: plan.deletes,
-    });
-
-    // Apply comments. Each comment is verified to belong to the target project
-    // before insertion — the model should only reference task ids it was shown in
-    // the context pack, but we re-check to prevent a hallucinated id from
-    // landing a comment on a task in a different project.
-    for (const c of plan.comments ?? []) {
-      const [belongs] = await input.ctx.db
-        .select({ id: tasks.id })
-        .from(tasks)
-        .where(and(eq(tasks.id, c.taskId), eq(tasks.projectId, singleProjectId)))
-        .limit(1);
-
-      if (!belongs) continue;
-
-      await input.ctx.db.insert(taskComments).values({
-        taskId: c.taskId,
-        content: c.content,
-        createdById: userId,
-      });
-    }
-    } // end else (single-project path)
-
-    // Apply task dependencies — shared across both single and cross-project paths.
-    // For each dependency op, verify both task IDs are visible to this user.
-    for (const dep of plan.dependencies ?? []) {
-      // Verify both tasks exist and the user can read them (i.e. can read their projects)
-      const taskRows = await input.ctx.db
-        .select({ id: tasks.id, projectId: tasks.projectId })
-        .from(tasks)
-        .where(inArray(tasks.id, [dep.blockedTaskId, dep.blockingTaskId]));
-
-      if (taskRows.length < 2) continue; // one or both tasks not found
-
-      const projectIdsToCheck = [...new Set(taskRows.map((r) => r.projectId))];
-      let accessible = true;
-      for (const pid of projectIdsToCheck) {
-        try {
-          await assertProjectAccess(input.ctx, pid, "read");
-        } catch {
-          accessible = false;
-          break;
-        }
-      }
-      if (!accessible) continue;
-
-      await input.ctx.db
-        .insert(taskDependencies)
-        .values({
-          blockedTaskId: dep.blockedTaskId,
-          blockingTaskId: dep.blockingTaskId,
-          createdById: userId,
-        })
-        .onConflictDoNothing();
-    }
-
-    const resultJson = JSON.stringify({
-      createdTaskIds,
-      updatedTaskIds,
-      statusChangedTaskIds,
-      deletedTaskIds,
-      ...(refused.length ? { refused } : {}),
-    });
-
-    await input.ctx.db.insert(agentTaskPlannerApplies).values({
-      draftId: draft.id,
-      userId,
-      projectId: draft.projectId,
-      planHash: draft.planHash,
-      resultJson,
-      beforeJson: JSON.stringify(storedBeforeImage),
-    });
-
-    await input.ctx.db
-      .update(agentTaskPlannerDrafts)
-      .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
-      .where(eq(agentTaskPlannerDrafts.id, draft.id));
-
-    return {
-      applied: true as const,
-      results: {
-        createdTaskIds,
-        updatedTaskIds,
-        statusChangedTaskIds,
-        deletedTaskIds,
+    // One transaction with the draft locked: a second Apply waits, then gets
+    // the stored result back; a failure half-way writes nothing (planGateway.ts).
+    return applyOnce({
+      ctx: input.ctx,
+      kind: "tasks",
+      draftId: input.draftId,
+      userId: requireUserId(input.ctx),
+      run: (ctx) => applyTaskPlanLocked({ ...input, ctx }),
+      replay: (json) => {
+        const stored = JSON.parse(json) as {
+          createdTaskIds?: number[];
+          updatedTaskIds?: number[];
+          statusChangedTaskIds?: number[];
+          deletedTaskIds?: number[];
+        };
+        return {
+          applied: true as const,
+          results: {
+            createdTaskIds: stored.createdTaskIds ?? [],
+            updatedTaskIds: stored.updatedTaskIds ?? [],
+            statusChangedTaskIds: stored.statusChangedTaskIds ?? [],
+            deletedTaskIds: stored.deletedTaskIds ?? [],
+          },
+        };
       },
-    };
+    });
   },
 
   /**

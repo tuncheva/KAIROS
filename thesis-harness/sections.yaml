@@ -41,7 +41,7 @@ sections:
   - {id: "2.8.2", title: "Оркестратор и делегиране", en: "Orchestrator, routing, handoff", paths: ["src/server/llm/orchestrator/agentOrchestrator.ts", "src/server/llm/orchestrator/handoff.ts", "src/server/llm/prompts/handoffContext.ts"]}
   - {id: "2.8.3", title: "Агент A1 и цикълът с извикване на инструменти", en: "A1 and the tool-calling loop", paths: ["src/server/llm/orchestrator/a1Concierge.ts", "src/server/llm/core/toolLoop.ts", "src/server/llm/tools/**"]}
   - {id: "2.8.4", title: "Последователност на един ИИ ход", en: "Sequence of one AI turn (Appendix 3 diagram)"}
-  - {id: "2.8.5", title: "Чернова, потвърждение и прилагане", en: "Draft → confirm → apply lifecycle (Appendix 2 diagram)", paths: ["src/server/llm/orchestrator/autoApply.ts", "src/server/llm/orchestrator/shared.ts"]}
+  - {id: "2.8.5", title: "Чернова, потвърждение и прилагане", en: "Draft → confirm → apply lifecycle (Appendix 2 diagram)", paths: ["src/server/llm/orchestrator/autoApply.ts", "src/server/llm/orchestrator/shared.ts", "src/server/llm/planGateway.ts", "src/server/db/afterCommit.ts"]}
   - {id: "2.8.6", title: "Отмяна на приложен план", en: "Undo of an applied plan", paths: ["src/server/llm/undo.ts", "src/server/llm/beforeImage.ts"]}
   - {id: "2.8.7", title: "Валидация на структуриран изход и поправка на JSON", en: "Structured output validation and JSON repair", paths: ["src/server/llm/schemas/**", "src/server/llm/core/jsonRepair.ts", "src/server/llm/core/plainText.ts"]}
   - {id: "2.8.8", title: "Контекстно инженерство", en: "Context engineering (context builders, memory, summaries, page context)", paths: ["src/server/llm/context/**", "src/server/llm/memory.ts", "src/server/llm/conversations.ts", "src/server/llm/prompts/**"]}

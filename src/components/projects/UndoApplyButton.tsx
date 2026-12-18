@@ -8,9 +8,17 @@ import { api } from "~/trpc/react";
 
 type Translator = (key: string, values?: Record<string, unknown>) => string;
 
+/** Which agent's plan: the same kinds `agent.undoApply` takes. */
+export type UndoKind = "tasks" | "notes" | "projects" | "events" | "org";
+
+interface UndoResult {
+  undone: { removed: number; restored: number };
+  notReversed: string[];
+}
+
 interface Props {
   draftId: string;
-  kind: "tasks" | "notes";
+  kind: UndoKind;
   /** Lets the caller refresh the boards after a rollback. */
   onUndone?: () => void;
 }
@@ -27,6 +35,7 @@ interface Props {
  * deleted and edits are restored from the before-image; deletes cannot be
  * reversed, because the row is gone and re-inserting it under a new id would
  * orphan every comment, activity entry and finding that pointed at the old one.
+ * A row a colleague changed after the apply is left as it is (`undo.ts`).
  * `notReversed` carries a sentence per case, written for exactly this panel.
  * Collapsing that into "Undone" would tell someone their data is back when part
  * of it is not, which is the worst thing this component could do.
@@ -39,15 +48,7 @@ export function UndoApplyButton({ draftId, kind, onUndone }: Props) {
   const useT = useTranslations as unknown as (ns: string) => Translator;
   const t = useT("undo");
 
-  const [result, setResult] = useState<{
-    undone: {
-      tasksDeleted: number;
-      notesDeleted: number;
-      tasksRestored: number;
-      notesRestored: number;
-    };
-    notReversed: string[];
-  } | null>(null);
+  const [result, setResult] = useState<UndoResult | null>(null);
 
   const availability = api.agent.undoAvailability.useQuery(
     { draftId },
@@ -107,20 +108,11 @@ function UndoOutcome({
   result,
   t,
 }: {
-  result: {
-    undone: {
-      tasksDeleted: number;
-      notesDeleted: number;
-      tasksRestored: number;
-      notesRestored: number;
-    };
-    notReversed: string[];
-  };
+  result: UndoResult;
   t: Translator;
 }) {
   const { undone, notReversed } = result;
-  const removed = undone.tasksDeleted + undone.notesDeleted;
-  const restored = undone.tasksRestored + undone.notesRestored;
+  const { removed, restored } = undone;
   const partial = notReversed.length > 0;
 
   const parts = [

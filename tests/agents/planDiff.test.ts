@@ -20,11 +20,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_AFTER_ROWS,
   MAX_SNAPSHOT_ROWS,
   buildBeforeImage,
+  changedSince,
   diffTaskPlan,
   diffUpdate,
   parseBeforeImage,
+  snapshotRow,
 } from "~/server/llm/beforeImage";
 
 function current(overrides: Record<string, unknown> = {}) {
@@ -290,5 +293,83 @@ describe("parseBeforeImage", () => {
     });
 
     expect(parseBeforeImage(JSON.stringify(image))?.truncated).toBe(true);
+  });
+});
+
+/**
+ * The after-image: each row as the apply left it, which undo compares with the
+ * live row before writing the before-image back (APPLY-7). Its failure would be
+ * silent in the worst way — undo overwriting a colleague's change — so the
+ * comparison is pinned here, including the date case where the stored and the
+ * live value have different types.
+ */
+describe("after-images and changedSince", () => {
+  const project = { id: 7, title: "Launch", description: null, status: "active" };
+
+  it("snapshots only the chosen fields, with dates as ISO strings", () => {
+    const row = { id: 3, title: "Gala", eventDate: new Date("2027-04-01T18:00:00Z"), secret: "x" };
+    expect(snapshotRow(row, ["title", "eventDate"])).toEqual({
+      id: 3,
+      title: "Gala",
+      eventDate: "2027-04-01T18:00:00.000Z",
+    });
+  });
+
+  it("finds no change in a row as the apply left it", () => {
+    const after = snapshotRow(project, ["title", "description", "status"]);
+    expect(changedSince(after, { ...project })).toEqual([]);
+  });
+
+  it("names each field someone changed since", () => {
+    const after = snapshotRow(project, ["title", "description", "status"]);
+    expect(changedSince(after, { ...project, description: "edited", status: "archived" })).toEqual([
+      "description",
+      "status",
+    ]);
+  });
+
+  it("compares a stored ISO date with a live Date as instants", () => {
+    const when = new Date("2027-04-01T18:00:00Z");
+    const after = snapshotRow({ id: 1, eventDate: when }, ["eventDate"]);
+    expect(changedSince(after, { id: 1, eventDate: new Date(when.getTime()) })).toEqual([]);
+    expect(changedSince(after, { id: 1, eventDate: new Date(when.getTime() + 60_000) })).toEqual([
+      "eventDate",
+    ]);
+  });
+
+  it("stores the after-image with the rows and reads it back", () => {
+    const image = buildBeforeImage({
+      projects: [snapshotRow(project, ["title"])],
+      after: { projects: [snapshotRow({ ...project, title: "Renamed" }, ["title"])] },
+    });
+    const parsed = parseBeforeImage(JSON.stringify(image));
+    expect(parsed?.projects).toEqual([{ id: 7, title: "Launch" }]);
+    expect(parsed?.after?.projects).toEqual([{ id: 7, title: "Renamed" }]);
+  });
+
+  it("drops the after-image when the before-image is truncated", () => {
+    const rows = Array.from({ length: MAX_SNAPSHOT_ROWS + 1 }, (_, i) => ({ id: i + 1, title: "t" }));
+    const image = buildBeforeImage({ projects: rows, after: { projects: rows } });
+    expect(image.truncated).toBe(true);
+    expect(image.after).toBeUndefined();
+  });
+
+  it("drops an after-image larger than its cap", () => {
+    const rows = Array.from({ length: MAX_AFTER_ROWS + 1 }, (_, i) => ({ id: i + 1, title: "t" }));
+    const image = buildBeforeImage({ projects: [rows[0]!], after: { projects: rows } });
+    expect(image.after).toBeUndefined();
+  });
+
+  it("fills the snapshot cap across kinds in a fixed order", () => {
+    const tasks = Array.from({ length: MAX_SNAPSHOT_ROWS - 1 }, (_, i) => ({ id: i + 1, title: "t" }));
+    const image = buildBeforeImage({
+      tasks,
+      projects: [{ id: 900, title: "p" }],
+      events: [{ id: 901, title: "e" }],
+    });
+    expect(image.truncated).toBe(true);
+    expect(image.affected).toBe(MAX_SNAPSHOT_ROWS + 1);
+    expect(image.projects).toHaveLength(1);
+    expect(image.events).toBeUndefined();
   });
 });

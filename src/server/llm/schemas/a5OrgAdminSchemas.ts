@@ -102,6 +102,10 @@ export interface OrgAdminApplyOutput {
     invitesSent: number;
     /** Operations the plan asked for that the server refused, and why. */
     refused: string[];
+    /** Membership rows whose role or permissions changed, for undo. */
+    changedMemberIds?: number[];
+    /** Invites this apply created, for undo (which cancels them). */
+    inviteIds?: number[];
   };
 }
 

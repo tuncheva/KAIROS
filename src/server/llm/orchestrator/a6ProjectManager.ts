@@ -15,7 +15,7 @@
 import "server-only";
 
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import type { TRPCContext } from "~/server/api/trpc";
 import {
@@ -53,6 +53,15 @@ import {
   readConfirmationToken,
   requireUserId,
 } from "./shared";
+import { applyOnce } from "~/server/llm/planGateway";
+import {
+  buildBeforeImage,
+  snapshotRow,
+  type RowSnapshot,
+} from "~/server/llm/beforeImage";
+
+/** The project fields A6 changes, and so the ones undo may write back. */
+export const PROJECT_UNDO_FIELDS = ["title", "description", "status"] as const;
 
 const log = createLogger("agent.a6");
 
@@ -130,6 +139,356 @@ export function a6DraftMessages(
     ...handoffContextMessages(input.handoffContext),
     { role: "user" as const, content: input.message },
   ];
+}
+
+/**
+ * The apply itself, run by `applyOnce` inside a transaction that holds the
+ * draft row locked, with `input.ctx.db` bound to that transaction.
+ */
+async function applyProjectPlanLocked(input: {
+  ctx: TRPCContext;
+  draftId: string;
+  confirmationToken: string;
+}): Promise<ProjectManagerApplyOutput> {
+  const userId = requireUserId(input.ctx);
+  const tokenPayload = readConfirmationToken(input.confirmationToken);
+
+  if (tokenPayload.userId !== userId) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Token user mismatch",
+    });
+  }
+  if (tokenPayload.draftId !== input.draftId) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Token/draft mismatch",
+    });
+  }
+  if (Date.now() > tokenPayload.expiresAt) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token expired",
+    });
+  }
+
+  const draft = await loadDraft(input.ctx, input.draftId, userId);
+  if (draft.status !== "confirmed") {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Draft is not applicable (status=${draft.status})`,
+    });
+  }
+  if (draft.planHash !== tokenPayload.planHash) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Plan was modified after confirmation",
+    });
+  }
+  if (draft.confirmationToken !== input.confirmationToken) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Confirmation token mismatch",
+    });
+  }
+
+  const plan = ProjectManagerDraftSchema.parse(
+    JSON.parse(draft.planJson) as unknown,
+  );
+  if (hashPlan(plan) !== draft.planHash) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Plan was modified after confirmation",
+    });
+  }
+
+  const db = input.ctx.db;
+  const results: ProjectManagerApplyOutput["results"] = {
+    created: 0,
+    updated: 0,
+    archived: 0,
+    refused: [],
+    createdProjectIds: [],
+    updatedProjectIds: [],
+    archivedProjectIds: [],
+  };
+
+  /**
+   * Each project as it was before this apply first touched it, for undo
+   * (`beforeImage.ts`). Read inside the apply's transaction.
+   */
+  const before = new Map<number, RowSnapshot>();
+  const remember = async (projectId: number) => {
+    if (before.has(projectId)) return;
+    const [row] = await db
+      .select({
+        id: projects.id,
+        title: projects.title,
+        description: projects.description,
+        status: projects.status,
+      })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1);
+    if (row) before.set(projectId, snapshotRow(row, PROJECT_UNDO_FIELDS));
+  };
+
+  /** Live org membership, read once and cached per org. */
+  const membershipCache = new Map<
+    number,
+    {
+      canCreateProjects: boolean;
+      canEditProjects: boolean;
+      canDeleteTasks: boolean;
+    } | null
+  >();
+
+  const getOrgMembership = async (orgId: number) => {
+    if (!membershipCache.has(orgId)) {
+      const [row] = await db
+        .select({
+          canCreateProjects: organizationMembers.canCreateProjects,
+          canEditProjects: organizationMembers.canEditProjects,
+          canDeleteTasks: organizationMembers.canDeleteTasks,
+        })
+        .from(organizationMembers)
+        .where(
+          and(
+            eq(organizationMembers.organizationId, orgId),
+            eq(organizationMembers.userId, userId),
+          ),
+        )
+        .limit(1);
+      membershipCache.set(orgId, row ?? null);
+    }
+    return membershipCache.get(orgId) ?? null;
+  };
+
+  // Scope as it is now, read with the throwing loader: if it cannot be read,
+  // nothing is changed. Creates are not limited by it.
+  const projectScope = (await loadAgentConfigSource(input.ctx, userId)).settings[
+    "project_manager.scope"
+  ];
+
+  // A create that names no organization lands where `project.create` would
+  // put it: the caller's active organization, if they still belong to it.
+  // Without this the project is personal, and the project list — which shows
+  // only the active organization's projects — never displays it.
+  let activeOrgId: number | null = null;
+  if (plan.creates.some((op) => op.organizationId === undefined)) {
+    const [user] = await db
+      .select({ activeOrganizationId: users.activeOrganizationId })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const candidate = user?.activeOrganizationId ?? null;
+    if (candidate !== null && (await getOrgMembership(candidate))) {
+      activeOrgId = candidate;
+    }
+  }
+
+  // ---- creates
+  for (const op of plan.creates) {
+    const organizationId = op.organizationId ?? activeOrgId ?? undefined;
+    if (organizationId !== undefined) {
+      const membership = await getOrgMembership(organizationId);
+      if (!membership?.canCreateProjects) {
+        results.refused.push(
+          `"${op.title}": you don't have permission to create projects in that organization.`,
+        );
+        continue;
+      }
+    }
+
+    const [created] = await db
+      .insert(projects)
+      .values({
+        title: op.title,
+        description: op.description ?? null,
+        createdById: userId,
+        organizationId: organizationId ?? null,
+        status: "active",
+      })
+      .returning({ id: projects.id });
+
+    results.created += 1;
+    if (created) results.createdProjectIds?.push(created.id);
+    log.info("A6 created project", { title: op.title });
+    // No notice: a project that did not exist a moment ago has no audience
+    // besides its creator — the same reason `project.create` sends none.
+  }
+
+  // ---- updates
+  for (const op of plan.updates) {
+    const [project] = await db
+      .select({
+        id: projects.id,
+        title: projects.title,
+        status: projects.status,
+        createdById: projects.createdById,
+        organizationId: projects.organizationId,
+      })
+      .from(projects)
+      .where(eq(projects.id, op.projectId))
+      .limit(1);
+
+    if (!project) {
+      results.refused.push(`"${op.projectTitle}": project not found.`);
+      continue;
+    }
+
+    if (!inProjectScope(projectScope, project.id)) {
+      results.refused.push(
+        `"${op.projectTitle}": outside the projects this agent may change.`,
+      );
+      continue;
+    }
+
+    if (project.organizationId !== null) {
+      const membership = await getOrgMembership(project.organizationId);
+      if (!membership?.canEditProjects) {
+        results.refused.push(
+          `"${op.projectTitle}": you don't have permission to edit projects in that organization.`,
+        );
+        continue;
+      }
+    } else if (project.createdById !== userId) {
+      results.refused.push(
+        `"${op.projectTitle}": you can only edit your own personal projects.`,
+      );
+      continue;
+    }
+
+    const patch: Partial<{
+      title: string;
+      description: string | null;
+      status: "active" | "archived";
+      updatedAt: Date;
+    }> = { updatedAt: new Date() };
+    if (op.patch.title !== undefined) patch.title = op.patch.title;
+    if (op.patch.description !== undefined) patch.description = op.patch.description;
+    if (op.patch.status !== undefined) patch.status = op.patch.status;
+
+    await remember(op.projectId);
+    await db.update(projects).set(patch).where(eq(projects.id, op.projectId));
+
+    results.updated += 1;
+    results.updatedProjectIds?.push(op.projectId);
+
+    // A status patch is an archive or a reopen by another name; the audience
+    // hears about it exactly as they would from `project.archiveProject` /
+    // `project.reopenProject`.
+    if (patch.status !== undefined && patch.status !== project.status) {
+      await notifyProjectLifecycle(db, {
+        actorId: userId,
+        projectId: op.projectId,
+        projectTitle: patch.title ?? project.title,
+        change: patch.status === "archived" ? "archived" : "reopened",
+      });
+    }
+  }
+
+  // ---- archives
+  for (const op of plan.archives) {
+    const [project] = await db
+      .select({
+        id: projects.id,
+        title: projects.title,
+        status: projects.status,
+        createdById: projects.createdById,
+        organizationId: projects.organizationId,
+      })
+      .from(projects)
+      .where(eq(projects.id, op.projectId))
+      .limit(1);
+
+    if (!project) {
+      results.refused.push(`"${op.projectTitle}": project not found.`);
+      continue;
+    }
+
+    if (!inProjectScope(projectScope, project.id)) {
+      results.refused.push(
+        `"${op.projectTitle}": outside the projects this agent may change.`,
+      );
+      continue;
+    }
+
+    if (project.organizationId !== null) {
+      const membership = await getOrgMembership(project.organizationId);
+      if (!membership?.canDeleteTasks) {
+        results.refused.push(
+          `"${op.projectTitle}": you don't have permission to archive projects in that organization.`,
+        );
+        continue;
+      }
+    } else if (project.createdById !== userId) {
+      results.refused.push(
+        `"${op.projectTitle}": you can only archive your own personal projects.`,
+      );
+      continue;
+    }
+
+    await remember(op.projectId);
+    await db
+      .update(projects)
+      .set({ status: "archived", updatedAt: new Date() })
+      .where(eq(projects.id, op.projectId));
+
+    results.archived += 1;
+    results.archivedProjectIds?.push(op.projectId);
+
+    if (project.status !== "archived") {
+      await notifyProjectLifecycle(db, {
+        actorId: userId,
+        projectId: op.projectId,
+        projectTitle: project.title,
+        change: "archived",
+      });
+    }
+  }
+
+  // The same projects as this apply leaves them: undo restores `before` only
+  // where nobody has changed a project since.
+  const touched = [...before.keys(), ...(results.createdProjectIds ?? [])];
+  const afterRows = touched.length
+    ? await db
+        .select({
+          id: projects.id,
+          title: projects.title,
+          description: projects.description,
+          status: projects.status,
+        })
+        .from(projects)
+        .where(inArray(projects.id, touched))
+    : [];
+
+  await db.insert(agentProjectManagerApplies).values({
+    draftId: draft.id,
+    userId,
+    planHash: draft.planHash,
+    resultJson: JSON.stringify(results),
+    beforeJson: JSON.stringify(
+      buildBeforeImage({
+        projects: [...before.values()],
+        after: { projects: afterRows.map((r) => snapshotRow(r, PROJECT_UNDO_FIELDS)) },
+      }),
+    ),
+  });
+
+  await db
+    .update(agentProjectManagerDrafts)
+    .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
+    .where(eq(agentProjectManagerDrafts.id, draft.id));
+
+  if (results.refused.length) {
+    log.warn("A6 refused part of an approved plan", {
+      draftId: draft.id,
+      refused: results.refused.length,
+    });
+  }
+
+  return { applied: true as const, results };
 }
 
 export const a6ProjectManager = {
@@ -339,293 +698,19 @@ export const a6ProjectManager = {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<ProjectManagerApplyOutput> {
-    const userId = requireUserId(input.ctx);
-    const tokenPayload = readConfirmationToken(input.confirmationToken);
-
-    if (tokenPayload.userId !== userId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Token user mismatch",
-      });
-    }
-    if (tokenPayload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Token/draft mismatch",
-      });
-    }
-    if (Date.now() > tokenPayload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
-    }
-
-    const draft = await loadDraft(input.ctx, input.draftId, userId);
-    if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
-    }
-    if (draft.planHash !== tokenPayload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
-    }
-    if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
-    }
-
-    const plan = ProjectManagerDraftSchema.parse(
-      JSON.parse(draft.planJson) as unknown,
-    );
-    if (hashPlan(plan) !== draft.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
-    }
-
-    const db = input.ctx.db;
-    const results: ProjectManagerApplyOutput["results"] = {
-      created: 0,
-      updated: 0,
-      archived: 0,
-      refused: [],
-    };
-
-    /** Live org membership, read once and cached per org. */
-    const membershipCache = new Map<
-      number,
-      {
-        canCreateProjects: boolean;
-        canEditProjects: boolean;
-        canDeleteTasks: boolean;
-      } | null
-    >();
-
-    const getOrgMembership = async (orgId: number) => {
-      if (!membershipCache.has(orgId)) {
-        const [row] = await db
-          .select({
-            canCreateProjects: organizationMembers.canCreateProjects,
-            canEditProjects: organizationMembers.canEditProjects,
-            canDeleteTasks: organizationMembers.canDeleteTasks,
-          })
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, orgId),
-              eq(organizationMembers.userId, userId),
-            ),
-          )
-          .limit(1);
-        membershipCache.set(orgId, row ?? null);
-      }
-      return membershipCache.get(orgId) ?? null;
-    };
-
-    // Scope as it is now, read with the throwing loader: if it cannot be read,
-    // nothing is changed. Creates are not limited by it.
-    const projectScope = (await loadAgentConfigSource(input.ctx, userId)).settings[
-      "project_manager.scope"
-    ];
-
-    // A create that names no organization lands where `project.create` would
-    // put it: the caller's active organization, if they still belong to it.
-    // Without this the project is personal, and the project list — which shows
-    // only the active organization's projects — never displays it.
-    let activeOrgId: number | null = null;
-    if (plan.creates.some((op) => op.organizationId === undefined)) {
-      const [user] = await db
-        .select({ activeOrganizationId: users.activeOrganizationId })
-        .from(users)
-        .where(eq(users.id, userId))
-        .limit(1);
-      const candidate = user?.activeOrganizationId ?? null;
-      if (candidate !== null && (await getOrgMembership(candidate))) {
-        activeOrgId = candidate;
-      }
-    }
-
-    // ---- creates
-    for (const op of plan.creates) {
-      const organizationId = op.organizationId ?? activeOrgId ?? undefined;
-      if (organizationId !== undefined) {
-        const membership = await getOrgMembership(organizationId);
-        if (!membership?.canCreateProjects) {
-          results.refused.push(
-            `"${op.title}": you don't have permission to create projects in that organization.`,
-          );
-          continue;
-        }
-      }
-
-      await db.insert(projects).values({
-        title: op.title,
-        description: op.description ?? null,
-        createdById: userId,
-        organizationId: organizationId ?? null,
-        status: "active",
-      });
-
-      results.created += 1;
-      log.info("A6 created project", { title: op.title });
-      // No notice: a project that did not exist a moment ago has no audience
-      // besides its creator — the same reason `project.create` sends none.
-    }
-
-    // ---- updates
-    for (const op of plan.updates) {
-      const [project] = await db
-        .select({
-          id: projects.id,
-          title: projects.title,
-          status: projects.status,
-          createdById: projects.createdById,
-          organizationId: projects.organizationId,
-        })
-        .from(projects)
-        .where(eq(projects.id, op.projectId))
-        .limit(1);
-
-      if (!project) {
-        results.refused.push(`"${op.projectTitle}": project not found.`);
-        continue;
-      }
-
-      if (!inProjectScope(projectScope, project.id)) {
-        results.refused.push(
-          `"${op.projectTitle}": outside the projects this agent may change.`,
-        );
-        continue;
-      }
-
-      if (project.organizationId !== null) {
-        const membership = await getOrgMembership(project.organizationId);
-        if (!membership?.canEditProjects) {
-          results.refused.push(
-            `"${op.projectTitle}": you don't have permission to edit projects in that organization.`,
-          );
-          continue;
-        }
-      } else if (project.createdById !== userId) {
-        results.refused.push(
-          `"${op.projectTitle}": you can only edit your own personal projects.`,
-        );
-        continue;
-      }
-
-      const patch: Partial<{
-        title: string;
-        description: string | null;
-        status: "active" | "archived";
-        updatedAt: Date;
-      }> = { updatedAt: new Date() };
-      if (op.patch.title !== undefined) patch.title = op.patch.title;
-      if (op.patch.description !== undefined) patch.description = op.patch.description;
-      if (op.patch.status !== undefined) patch.status = op.patch.status;
-
-      await db.update(projects).set(patch).where(eq(projects.id, op.projectId));
-
-      results.updated += 1;
-
-      // A status patch is an archive or a reopen by another name; the audience
-      // hears about it exactly as they would from `project.archiveProject` /
-      // `project.reopenProject`.
-      if (patch.status !== undefined && patch.status !== project.status) {
-        await notifyProjectLifecycle(db, {
-          actorId: userId,
-          projectId: op.projectId,
-          projectTitle: patch.title ?? project.title,
-          change: patch.status === "archived" ? "archived" : "reopened",
-        });
-      }
-    }
-
-    // ---- archives
-    for (const op of plan.archives) {
-      const [project] = await db
-        .select({
-          id: projects.id,
-          title: projects.title,
-          status: projects.status,
-          createdById: projects.createdById,
-          organizationId: projects.organizationId,
-        })
-        .from(projects)
-        .where(eq(projects.id, op.projectId))
-        .limit(1);
-
-      if (!project) {
-        results.refused.push(`"${op.projectTitle}": project not found.`);
-        continue;
-      }
-
-      if (!inProjectScope(projectScope, project.id)) {
-        results.refused.push(
-          `"${op.projectTitle}": outside the projects this agent may change.`,
-        );
-        continue;
-      }
-
-      if (project.organizationId !== null) {
-        const membership = await getOrgMembership(project.organizationId);
-        if (!membership?.canDeleteTasks) {
-          results.refused.push(
-            `"${op.projectTitle}": you don't have permission to archive projects in that organization.`,
-          );
-          continue;
-        }
-      } else if (project.createdById !== userId) {
-        results.refused.push(
-          `"${op.projectTitle}": you can only archive your own personal projects.`,
-        );
-        continue;
-      }
-
-      await db
-        .update(projects)
-        .set({ status: "archived", updatedAt: new Date() })
-        .where(eq(projects.id, op.projectId));
-
-      results.archived += 1;
-
-      if (project.status !== "archived") {
-        await notifyProjectLifecycle(db, {
-          actorId: userId,
-          projectId: op.projectId,
-          projectTitle: project.title,
-          change: "archived",
-        });
-      }
-    }
-
-    await db.insert(agentProjectManagerApplies).values({
-      draftId: draft.id,
-      userId,
-      planHash: draft.planHash,
-      resultJson: JSON.stringify(results),
+}): Promise<ProjectManagerApplyOutput> {
+    // One transaction with the draft locked: a second Apply waits, then gets
+    // the stored result back; a failure half-way writes nothing (planGateway.ts).
+    return applyOnce({
+      ctx: input.ctx,
+      kind: "projects",
+      draftId: input.draftId,
+      userId: requireUserId(input.ctx),
+      run: (ctx) => applyProjectPlanLocked({ ...input, ctx }),
+      replay: (json) => ({
+        applied: true as const,
+        results: JSON.parse(json) as ProjectManagerApplyOutput["results"],
+      }),
     });
-
-    await db
-      .update(agentProjectManagerDrafts)
-      .set({ status: "applied", appliedAt: new Date(), updatedAt: new Date() })
-      .where(eq(agentProjectManagerDrafts.id, draft.id));
-
-    if (results.refused.length) {
-      log.warn("A6 refused part of an approved plan", {
-        draftId: draft.id,
-        refused: results.refused.length,
-      });
-    }
-
-    return { applied: true as const, results };
   },
 };

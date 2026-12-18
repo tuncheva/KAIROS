@@ -75,12 +75,9 @@ export const agentTaskPlannerApplies = createTable(
      * same missing column — a real rollback, and a field-level preview of what a
      * plan is about to change.
      *
-     * Captured by reading the rows before mutating them, not inside a database
-     * transaction: the apply path is a sequence of statements rather than a
-     * transaction today. A crash mid-apply can therefore leave a before-image
-     * describing rows that were only partly changed, which is still strictly more
-     * than existed before — and making the apply transactional is a separate
-     * change with its own risks.
+     * Captured by reading the rows before mutating them, in the same
+     * transaction as the apply (`planGateway.ts`): a crash half-way leaves
+     * neither the changes nor the image.
      *
      * Size-capped at the capture site. A plan touching hundreds of rows stores a
      * truncation marker rather than the lot, or these tables become the largest
@@ -88,10 +85,17 @@ export const agentTaskPlannerApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Set by the statement that claims the undo, so
+     * a second click, or a second tab, finds it taken and changes nothing.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
-    index("a2_apply_draft_idx").on(t.draftId),
+    // Unique: one apply per draft. The row lock in `planGateway.ts` is what
+    // stops a second apply; this is what makes it impossible.
+    uniqueIndex("a2_apply_draft_unique").on(t.draftId),
     index("a2_apply_user_idx").on(t.userId),
     index("a2_apply_project_idx").on(t.projectId),
     index("a2_apply_plan_hash_idx").on(t.planHash),
@@ -145,12 +149,9 @@ export const agentNotesVaultApplies = createTable(
      * same missing column — a real rollback, and a field-level preview of what a
      * plan is about to change.
      *
-     * Captured by reading the rows before mutating them, not inside a database
-     * transaction: the apply path is a sequence of statements rather than a
-     * transaction today. A crash mid-apply can therefore leave a before-image
-     * describing rows that were only partly changed, which is still strictly more
-     * than existed before — and making the apply transactional is a separate
-     * change with its own risks.
+     * Captured by reading the rows before mutating them, in the same
+     * transaction as the apply (`planGateway.ts`): a crash half-way leaves
+     * neither the changes nor the image.
      *
      * Size-capped at the capture site. A plan touching hundreds of rows stores a
      * truncation marker rather than the lot, or these tables become the largest
@@ -158,10 +159,17 @@ export const agentNotesVaultApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Set by the statement that claims the undo, so
+     * a second click, or a second tab, finds it taken and changes nothing.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
-    index("a3_apply_draft_idx").on(t.draftId),
+    // Unique: one apply per draft. The row lock in `planGateway.ts` is what
+    // stops a second apply; this is what makes it impossible.
+    uniqueIndex("a3_apply_draft_unique").on(t.draftId),
     index("a3_apply_user_idx").on(t.userId),
     index("a3_apply_plan_hash_idx").on(t.planHash),
   ],
@@ -223,12 +231,9 @@ export const agentEventsPublisherApplies = createTable(
      * same missing column — a real rollback, and a field-level preview of what a
      * plan is about to change.
      *
-     * Captured by reading the rows before mutating them, not inside a database
-     * transaction: the apply path is a sequence of statements rather than a
-     * transaction today. A crash mid-apply can therefore leave a before-image
-     * describing rows that were only partly changed, which is still strictly more
-     * than existed before — and making the apply transactional is a separate
-     * change with its own risks.
+     * Captured by reading the rows before mutating them, in the same
+     * transaction as the apply (`planGateway.ts`): a crash half-way leaves
+     * neither the changes nor the image.
      *
      * Size-capped at the capture site. A plan touching hundreds of rows stores a
      * truncation marker rather than the lot, or these tables become the largest
@@ -236,10 +241,17 @@ export const agentEventsPublisherApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Set by the statement that claims the undo, so
+     * a second click, or a second tab, finds it taken and changes nothing.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
-    index("a4_apply_draft_idx").on(t.draftId),
+    // Unique: one apply per draft. The row lock in `planGateway.ts` is what
+    // stops a second apply; this is what makes it impossible.
+    uniqueIndex("a4_apply_draft_unique").on(t.draftId),
     index("a4_apply_user_idx").on(t.userId),
     index("a4_apply_plan_hash_idx").on(t.planHash),
   ],
@@ -630,12 +642,9 @@ export const agentOrgAdminApplies = createTable(
      * same missing column — a real rollback, and a field-level preview of what a
      * plan is about to change.
      *
-     * Captured by reading the rows before mutating them, not inside a database
-     * transaction: the apply path is a sequence of statements rather than a
-     * transaction today. A crash mid-apply can therefore leave a before-image
-     * describing rows that were only partly changed, which is still strictly more
-     * than existed before — and making the apply transactional is a separate
-     * change with its own risks.
+     * Captured by reading the rows before mutating them, in the same
+     * transaction as the apply (`planGateway.ts`): a crash half-way leaves
+     * neither the changes nor the image.
      *
      * Size-capped at the capture site. A plan touching hundreds of rows stores a
      * truncation marker rather than the lot, or these tables become the largest
@@ -643,10 +652,17 @@ export const agentOrgAdminApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Set by the statement that claims the undo, so
+     * a second click, or a second tab, finds it taken and changes nothing.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
-    index("a5_apply_draft_idx").on(t.draftId),
+    // Unique: one apply per draft. The row lock in `planGateway.ts` is what
+    // stops a second apply; this is what makes it impossible.
+    uniqueIndex("a5_apply_draft_unique").on(t.draftId),
     index("a5_apply_user_idx").on(t.userId),
   ],
 );
@@ -696,11 +712,24 @@ export const agentProjectManagerApplies = createTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     planHash: varchar("plan_hash", { length: 64 }).notNull(),
+    /**
+     * The projects as they were before this apply, and as it left them
+     * (`beforeImage.ts`). Undo restores the first, and refuses a project that no
+     * longer matches the second, because a colleague changed it since.
+     */
+    beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Set by the statement that claims the undo, so
+     * a second click, or a second tab, finds it taken and changes nothing.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
-    index("a6_apply_draft_idx").on(t.draftId),
+    // Unique: one apply per draft. The row lock in `planGateway.ts` is what
+    // stops a second apply; this is what makes it impossible.
+    uniqueIndex("a6_apply_draft_unique").on(t.draftId),
     index("a6_apply_user_idx").on(t.userId),
   ],
 );

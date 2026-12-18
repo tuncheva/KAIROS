@@ -95,7 +95,7 @@ describeIntegration("auto-apply small changes", () => {
     expect(await tasksTitled("auto-saved")).toHaveLength(1);
 
     const undone = await h.caller(proId).agent.undoApply({ draftId, kind: "tasks" });
-    expect(undone.undone.tasksDeleted).toBe(1);
+    expect(undone.undone.removed).toBe(1);
     expect(await tasksTitled("auto-saved")).toHaveLength(0);
   });
 

@@ -18,7 +18,7 @@ import type { PageContext } from "~/lib/pageContext";
 import { api } from "~/trpc/react";
 
 import { PlanDiffCard } from "./PlanDiffCard";
-import { UndoApplyButton } from "./UndoApplyButton";
+import { UndoApplyButton, type UndoKind } from "./UndoApplyButton";
 import { Sparkles, Copy, Check, CheckCircle2, Calendar, FileText, MapPin, Trash2, Pencil, ArrowUp, ArrowUpRight, Shield, ShieldCheck, UserMinus, UserPlus, AlertCircle } from "~/components/ui/icons";
 import { useDateFormat } from "~/hooks/useDateFormat";
 import { humanizeToolName, type TrailEvent } from "~/components/chat/trail";
@@ -138,6 +138,8 @@ type ChatMsg =
          */
         | { type: "project_confirm"; draftId: string }
         | { type: "project_apply"; draftId: string; confirmationToken: string }
+        /** Undo for an applied events, org or project plan (WP4, ADR-0018). */
+        | { type: "plan_undo"; draftId: string; kind: UndoKind }
       >;
       inlineTasks?: InlineTask[];
       eventPreviews?: EventPreviewItem[];
@@ -1296,7 +1298,13 @@ export function ProjectIntelligenceChat(props: {
           .join(" · ");
 
         return {
-          text: [op?.summary ?? summary ?? "", orgOps, t("orgReviewThenConfirm")]
+          text: [
+            op?.summary ?? summary ?? "",
+            orgOps,
+            t("orgReviewThenConfirm"),
+            // ADR-0018: the one org change undo cannot take back.
+            removals.length > 0 ? t("orgRemovalNoUndo") : null,
+          ]
             .filter(Boolean)
             .join("\n"),
           createdAt: new Date(),
@@ -2795,6 +2803,7 @@ export function ProjectIntelligenceChat(props: {
                                             })
                                           : t("eventsDone"),
                                         createdAt: new Date(),
+                                        actions: [{ type: "plan_undo" as const, draftId: a.draftId, kind: "events" as const }],
                                       },
                                     ]);
                                     // Clear edits for this message
@@ -3085,6 +3094,7 @@ export function ProjectIntelligenceChat(props: {
                                         role: "agent",
                                         text: `${t("eventsDone")}${results ? ` (${typeof results === "object" ? Object.keys(results as Record<string, unknown>).length : 1} operations)` : ""}`,
                                         createdAt: new Date(),
+                                        actions: [{ type: "plan_undo" as const, draftId: a.draftId, kind: "events" as const }],
                                       },
                                     ]);
                                     // Instant update: invalidate events cache
@@ -3250,6 +3260,7 @@ export function ProjectIntelligenceChat(props: {
                                           .filter(Boolean)
                                           .join("\n"),
                                         createdAt: new Date(),
+                                        actions: [{ type: "plan_undo" as const, draftId: a.draftId, kind: "org" as const }],
                                       },
                                     ]);
                                     void utils.organization.invalidate();
@@ -3405,6 +3416,7 @@ export function ProjectIntelligenceChat(props: {
                                           .filter(Boolean)
                                           .join("\n"),
                                         createdAt: new Date(),
+                                        actions: [{ type: "plan_undo" as const, draftId: a.draftId, kind: "projects" as const }],
                                       },
                                     ]);
                                     void utils.project.invalidate();
@@ -3439,6 +3451,22 @@ export function ProjectIntelligenceChat(props: {
                                 onUndone={() => {
                                   void utils.task.invalidate();
                                   void utils.project.invalidate();
+                                }}
+                              />
+                            );
+                          }
+
+                          /* ---- Events, org and project Undo ---- */
+                          if (a.type === "plan_undo") {
+                            return (
+                              <UndoApplyButton
+                                key={`${a.type}-${a.draftId}-${aIdx}`}
+                                draftId={a.draftId}
+                                kind={a.kind}
+                                onUndone={() => {
+                                  if (a.kind === "events") void utils.event.invalidate();
+                                  if (a.kind === "org") void utils.organization.invalidate();
+                                  if (a.kind === "projects") void utils.project.invalidate();
                                 }}
                               />
                             );
