@@ -283,12 +283,12 @@ describe("AgentCrew", () => {
     );
   });
 
-  it("locks the choice, and says why, without undo", () => {
+  it("locks the choice, and says why, without auto-apply in the plan", () => {
     state.settings.canAutoApply = false;
     render(<AgentCrew />);
     fireEvent.click(screen.getByRole("button", { name: "Odysseus, Task Planner" }));
     expect(screen.getByRole("combobox", { name: "You" })).toBeDisabled();
-    expect(screen.getByText("Needs Undo, which comes with Pro.")).toBeInTheDocument();
+    expect(screen.getByText("Saving small changes on their own comes with Pro. Undo is in every plan.")).toBeInTheDocument();
   });
 });
 

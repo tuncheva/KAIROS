@@ -143,20 +143,20 @@ describe("entitlement enforcement", () => {
 });
 
 describe("the flags the audit closed", () => {
-  // Named individually rather than left to the scan above, because these four
-  // are the regression: each was sold on the pricing page and reachable without
+  // Named individually rather than left to the scan above, because these are
+  // the regression: each was sold on the pricing page and reachable without
   // paying, and a future refactor that drops the gate should fail loudly here
   // rather than move the flag onto the allowlist.
-  it.each(["undoApply", "agentPinning", "perAgentMemory", "standingInstructions"])(
+  it.each(["undoApply", "autoApplySmall", "agentPinning", "perAgentMemory", "standingInstructions"])(
     "%s is still gated",
     (flag) => {
       expect(serverSource.includes(`.${flag}`)).toBe(true);
     },
   );
 
-  it("withholds all four from Free and grants them to Pro and Team", () => {
+  it("withholds the paid ones from Free and grants them to Pro and Team", () => {
     for (const flag of [
-      "undoApply",
+      "autoApplySmall",
       "agentPinning",
       "perAgentMemory",
       "standingInstructions",
@@ -164,6 +164,14 @@ describe("the flags the audit closed", () => {
       expect(FREE_ENTITLEMENTS[flag]).toBe(false);
       expect(PRO_ENTITLEMENTS[flag]).toBe(true);
       expect(TEAM_ENTITLEMENTS[flag]).toBe(true);
+    }
+  });
+
+  it("grants undo on every plan (ADR-0021)", () => {
+    // Undo is part of the human control over what the agents change, so it is
+    // not sold. The server still reads the flag, which is checked above.
+    for (const plan of [FREE_ENTITLEMENTS, PRO_ENTITLEMENTS, TEAM_ENTITLEMENTS]) {
+      expect(plan.undoApply, plan.plan).toBe(true);
     }
   });
 });

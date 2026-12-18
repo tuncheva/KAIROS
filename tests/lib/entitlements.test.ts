@@ -45,6 +45,7 @@ const SHIPPED_FLAGS = [
   "scheduledAgents",
   "agentPinning",
   "undoApply",
+  "autoApplySmall",
   "toolInspector",
   "customTools",
   "perAgentMemory",

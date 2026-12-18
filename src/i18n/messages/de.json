@@ -686,7 +686,7 @@
         "scopeAll": "Alle Projekte",
         "scopeOnly": "Ausgewählte Projekte",
         "scopeEmpty": "In diesem Arbeitsbereich gibt es noch keine aktiven Projekte.",
-        "autoApplyNeedsUndo": "Benötigt Rückgängig, das in Pro enthalten ist."
+        "autoApplyNeedsPro": "Kleine Änderungen ohne Rückfrage zu speichern gehört zu Pro. Rückgängig ist in jedem Tarif enthalten."
       }
     },
     "developer": {

@@ -70,7 +70,7 @@ describeIntegration("auto-apply small changes", () => {
 
   beforeAll(async () => {
     h = await createHarness("autoapply");
-    // Pro carries the undo entitlement; free does not.
+    // Pro includes auto-apply; Free has undo but not auto-apply (ADR-0021).
     proId = (await makeUser(h.db, { name: "Pro", plan: "pro" })).id;
     freeId = (await makeUser(h.db, { name: "Free" })).id;
     projectId = (await makeProject(h.db, proId, null)).id;
@@ -108,14 +108,14 @@ describeIntegration("auto-apply small changes", () => {
     await h.caller(proId).agent.setSetting({ id: "task_planner.allowAutoApply", value: true });
   });
 
-  it("never applies on its own without undo, even when opted in", async () => {
+  it("never applies on its own on a plan without auto-apply, even when opted in", async () => {
     await h.db
       .update(users)
       .set({ agentSettings: { "task_planner.approval": "autoSmall" } })
       .where(eq(users.id, freeId));
-    const { draftId, plan } = await taskDraft(freeId, freeProjectId, "no-undo");
+    const { draftId, plan } = await taskDraft(freeId, freeProjectId, "no-auto-apply");
     expect(await autoApplyTaskPlan(ctxFor(freeId), draftId, plan)).toBeNull();
-    expect(await tasksTitled("no-undo")).toHaveLength(0);
+    expect(await tasksTitled("no-auto-apply")).toHaveLength(0);
   });
 
   it("applies a small notes plan for someone who opted in", async () => {

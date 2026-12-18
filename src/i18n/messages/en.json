@@ -1432,7 +1432,7 @@
         "scopeAll": "All projects",
         "scopeOnly": "Chosen projects",
         "scopeEmpty": "No active projects in this workspace yet.",
-        "autoApplyNeedsUndo": "Needs Undo, which comes with Pro."
+        "autoApplyNeedsPro": "Saving small changes on their own comes with Pro. Undo is in every plan."
       }
     },
     "developer": {

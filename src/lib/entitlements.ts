@@ -70,8 +70,20 @@ export interface Entitlements {
   scheduledAgents: boolean;
   /** Address a sub-agent directly instead of letting A1 route the turn. */
   agentPinning: boolean;
-  /** Reverse an applied plan inside the undo window. */
+  /**
+   * Reverse an applied plan inside the undo window.
+   *
+   * Every plan grants it since ADR-0021: undo is part of the human control the
+   * agents are built on, not a premium. The flag stays so a plan could still
+   * withhold it, and the server keeps reading it.
+   */
   undoApply: boolean;
+  /**
+   * Let a small task or notes plan apply as soon as it is drafted, with Undo in
+   * place of Confirm (`orchestrator/autoApply.ts`). The convenience is what is
+   * paid for; the undo it relies on is not (ADR-0021).
+   */
+  autoApplySmall: boolean;
   /** See which lookups an answer was built from. */
   toolInspector: boolean;
   /** Register tools of the user's own — an HTTP endpoint or an MCP server. */
@@ -144,7 +156,8 @@ export const FREE_ENTITLEMENTS: Entitlements = {
 
   scheduledAgents: false,
   agentPinning: false,
-  undoApply: false,
+  undoApply: true,
+  autoApplySmall: false,
   toolInspector: false,
   customTools: false,
   perAgentMemory: false,
@@ -173,6 +186,7 @@ export const PRO_ENTITLEMENTS: Entitlements = {
   scheduledAgents: true,
   agentPinning: true,
   undoApply: true,
+  autoApplySmall: true,
   toolInspector: true,
   customTools: true,
   perAgentMemory: true,

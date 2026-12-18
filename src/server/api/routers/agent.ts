@@ -582,9 +582,9 @@ export const agentRouter = createTRPCRouter({
       values: source.settings,
       scope: source.organizationId === null ? ("personal" as const) : ("workspace" as const),
       canEditWorkspace: await canManageWorkspaceAgents(ctx, userId, source.organizationId),
-      // Auto-apply only happens where undo exists (see `autoApply.ts`), so the
-      // panel can say why the choice is locked instead of offering a dead switch.
-      canAutoApply: (await entitlementsFor(ctx)).undoApply,
+      // The same two flags `autoApply.ts` checks, so the panel can say why the
+      // choice is locked instead of offering a dead switch.
+      canAutoApply: await entitlementsFor(ctx).then((e) => e.autoApplySmall && e.undoApply),
     };
   }),
 

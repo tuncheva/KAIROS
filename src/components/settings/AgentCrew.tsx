@@ -140,8 +140,8 @@ const SETTING_FOR_AGENT: Partial<
   project_manager: { scope: "project_manager.scope" },
 };
 
-/** Settings that only do anything where undo is available (`canAutoApply`). */
-const NEEDS_UNDO: ReadonlySet<AgentSettingId> = new Set([
+/** Settings that only do anything where the plan includes auto-apply (`canAutoApply`). */
+const NEEDS_AUTO_APPLY: ReadonlySet<AgentSettingId> = new Set([
   "task_planner.approval",
   "notes_vault.approval",
 ]);
@@ -538,9 +538,9 @@ function AgentDetail({ id, reduced, t }: { id: AgentId; reduced: boolean; t: Tra
     const editableSetting = (settingId: AgentSettingId) =>
       ((AGENT_SETTINGS[settingId] as AgentSettingDef).scope === "personal" ||
         Boolean(settings.data?.canEditWorkspace)) &&
-      (!NEEDS_UNDO.has(settingId) || Boolean(settings.data?.canAutoApply));
+      (!NEEDS_AUTO_APPLY.has(settingId) || Boolean(settings.data?.canAutoApply));
     const editable = ids.every(editableSetting);
-    const needsUndo = ids.some((sid) => NEEDS_UNDO.has(sid)) && settings.data?.canAutoApply === false;
+    const needsPro = ids.some((sid) => NEEDS_AUTO_APPLY.has(sid)) && settings.data?.canAutoApply === false;
     const settingControl = (settingId: AgentSettingId) => {
       const entry = AGENT_SETTINGS[settingId] as AgentSettingDef;
       const label = grouped ? t(`settingLabels.${entry.agent}.${entry.key}`) : t(`${key}Title`);
@@ -586,7 +586,7 @@ function AgentDetail({ id, reduced, t }: { id: AgentId; reduced: boolean; t: Tra
           <>
             {desc}
             <span className="mt-1 block italic">
-              {needsUndo ? t("autoApplyNeedsUndo") : t("settingAdminOnly")}
+              {needsPro ? t("autoApplyNeedsPro") : t("settingAdminOnly")}
             </span>
           </>
         ) : (

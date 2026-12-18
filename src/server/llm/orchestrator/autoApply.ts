@@ -9,9 +9,10 @@
  *
  * 1. **They opted in** — the personal "Approval" setting is "autoSmall".
  * 2. **The workspace allows it** — an admin can switch it off for everyone.
- * 3. **It can be undone** — undo is an entitlement (`undoApply`). A change that
- *    saved itself with no way back would be the one case this feature must not
- *    produce, so without undo the plan waits for Confirm as before.
+ * 3. **Their plan includes it, and undo** — `autoApplySmall` is the paid part
+ *    (ADR-0021). `undoApply` is checked as well, because a change that saved
+ *    itself with no way back is the one case this feature must not produce;
+ *    without either, the plan waits for Confirm as before.
  * 4. **The plan is small** — see `agents/smallPlans.ts`.
  *
  * Anything that goes wrong on the way — a setting that cannot be read, a
@@ -53,7 +54,9 @@ async function optedIn(
     agent === "task_planner"
       ? settings["task_planner.allowAutoApply"]
       : settings["notes_vault.allowAutoApply"];
-  return personal === "autoSmall" && allowed && (await entitlementsFor(ctx)).undoApply;
+  if (personal !== "autoSmall" || !allowed) return false;
+  const entitlements = await entitlementsFor(ctx);
+  return entitlements.autoApplySmall && entitlements.undoApply;
 }
 
 /** Apply a small task plan now, or return null to leave it for Confirm. */

@@ -31,5 +31,6 @@ Binding decisions about how KAIROS is built, one file per decision (ADR). Every 
 | [0015](ADR-0015-personal-data-and-llm-providers.md) | Personal data sent to LLM providers | Accepted | 2026-11-03 |
 | [0016](ADR-0016-model-evaluation-budget.md) | API budget and account for the model bake-off and demo | Proposed | 2026-11-11 |
 | [0017](ADR-0017-dependent-handoffs-scope.md) | Dependent handoffs before the defense | Proposed | 2026-11-11 |
-| [0018](ADR-0018-membership-undo.md) | Undo for membership changes | Proposed | 2026-11-11 |
+| [0018](ADR-0018-membership-undo.md) | Undo for membership changes | Accepted | 2026-12-18 |
 | [0019](ADR-0019-plan-document-location.md) | Where plans and analyses live | Proposed | 2026-11-11 |
+| [0021](ADR-0021-free-undo-paid-auto-apply.md) | Undo on every plan, auto-apply on Pro | Accepted | 2026-12-18 |

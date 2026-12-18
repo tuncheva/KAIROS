@@ -686,7 +686,7 @@
         "scopeAll": "Todos los proyectos",
         "scopeOnly": "Proyectos elegidos",
         "scopeEmpty": "Aún no hay proyectos activos en este espacio de trabajo.",
-        "autoApplyNeedsUndo": "Requiere Deshacer, incluido en Pro."
+        "autoApplyNeedsPro": "Guardar cambios pequeños sin preguntar es parte de Pro. Deshacer está en todos los planes."
       }
     },
     "developer": {

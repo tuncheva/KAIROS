@@ -686,7 +686,7 @@
         "scopeAll": "Tous les projets",
         "scopeOnly": "Projets choisis",
         "scopeEmpty": "Aucun projet actif dans cet espace de travail pour l’instant.",
-        "autoApplyNeedsUndo": "Nécessite Annuler, inclus dans Pro."
+        "autoApplyNeedsPro": "Enregistrer les petits changements sans demander fait partie de Pro. Annuler est inclus dans chaque formule."
       }
     },
     "developer": {
