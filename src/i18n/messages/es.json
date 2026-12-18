@@ -1444,7 +1444,8 @@
       "oneSidedNoteNamed": "Ambas acciones solo afectan a tu lado. {name} conserva el historial completo.",
       "deleteForEveryone": "Eliminar para todos"
     },
-    "autoApplied": "{name} guardó {count, plural, one {# cambio} other {# cambios}} sin preguntar, como elegiste en Ajustes → IA. Puedes deshacerlo durante los próximos 10 minutos."
+    "autoApplied": "{name} guardó {count, plural, one {# cambio} other {# cambios}} sin preguntar, como elegiste en Ajustes → IA. Puedes deshacerlo durante los próximos 10 minutos.",
+    "handoffFailed": "{name} no pudo preparar su parte de esta petición. Vuelve a pedírselo por separado."
   },
   "staticPages": {
     "backHome": "Volver al inicio",

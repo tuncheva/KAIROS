@@ -118,6 +118,14 @@ export type AgentTurnResult = {
   plan?: AgentPlan;
   /** One entry per handoff that failed, so the UI can say which and why. */
   handoffErrors: string[];
+  /**
+   * The same failures with the agent that failed, in A1's order.
+   *
+   * The chat shows each as one localized line beside the plans that did
+   * succeed ("Daedalus could not draft its part"), and keeps the raw message
+   * out of the user's view: it is a model or validation error, meant for logs.
+   */
+  handoffFailures: Array<{ targetAgent: TargetAgent; message: string }>;
 };
 
 export interface AgentTurnInput extends Omit<AgentDraftInput, "agentId"> {
@@ -291,7 +299,14 @@ async function runPinnedTurn(
     handoffs: [handoff],
   } as A1Output;
 
-  return { draftId: plan.draftId, a1, plans: [plan], plan, handoffErrors: [] };
+  return {
+    draftId: plan.draftId,
+    a1,
+    plans: [plan],
+    plan,
+    handoffErrors: [],
+    handoffFailures: [],
+  };
 }
 
 /**
@@ -316,7 +331,7 @@ export async function runAgentTurn(
   const handoffs = a1.handoffs.slice(0, MAX_SUB_AGENTS);
 
   if (a1.intent.type !== "handoff" || handoffs.length === 0) {
-    return { draftId, a1, plans: [], handoffErrors: [] };
+    return { draftId, a1, plans: [], handoffErrors: [], handoffFailures: [] };
   }
 
   // Concurrently, bounded by `MAX_SUB_AGENTS`.
@@ -339,6 +354,7 @@ export async function runAgentTurn(
   // single-plan client renders, and that has to stay the plan A1 asked for first.
   const plans: AgentPlan[] = [];
   const handoffErrors: string[] = [];
+  const handoffFailures: AgentTurnResult["handoffFailures"] = [];
 
   settled.forEach((outcome, i) => {
     if (outcome.status === "fulfilled") {
@@ -350,7 +366,18 @@ export async function runAgentTurn(
       err: outcome.reason,
     });
     handoffErrors.push(errorText(outcome.reason));
+    handoffFailures.push({
+      targetAgent: handoffs[i]!.targetAgent,
+      message: errorText(outcome.reason),
+    });
   });
 
-  return { draftId, a1, plans, plan: plans[0], handoffErrors };
+  return {
+    draftId,
+    a1,
+    plans,
+    plan: plans[0],
+    handoffErrors,
+    handoffFailures,
+  };
 }

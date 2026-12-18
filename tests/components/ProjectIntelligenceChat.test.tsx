@@ -4,6 +4,16 @@ import userEvent from "@testing-library/user-event";
 import { ProjectIntelligenceChat } from "~/components/projects/ProjectIntelligenceChat";
 import type { TrailEvent } from "~/components/chat/trail";
 
+// The real button asks the server whether the undo window is still open; the
+// stand-in shows that a receipt carries Undo at all, and for which draft.
+vi.mock("~/components/projects/UndoApplyButton", () => ({
+  UndoApplyButton: ({ draftId, kind }: { draftId: string; kind: string }) => (
+    <button type="button" data-testid={`undo-${kind}-${draftId}`}>
+      Undo
+    </button>
+  ),
+}));
+
 /**
  * The global next-intl mock (tests/setup.tsx) resolves keys against the real
  * en.json, so `t("emptyTitle")` renders the English copy rather than the key
@@ -734,5 +744,135 @@ describe("ProjectIntelligenceChat", () => {
     expect(screen.getByText(/Added the release checklist/)).toBeInTheDocument();
     expect(screen.queryByText("Confirm Task Plan")).not.toBeInTheDocument();
   });
-});
 
+  /* ---- WP4: every plan of a turn is shown ---- */
+
+  it("shows one card per plan, in A1's order, and a line for a failed handoff", async () => {
+    // A turn that handed off to four agents: the task plan applied itself, the
+    // notes and project plans wait for confirmation, and the events agent
+    // failed. Only the first plan used to reach the screen, so a plan that had
+    // applied itself further down the list had no receipt and no Undo.
+    const taskPlan = {
+      agentId: "task_planner",
+      scope: { projectId: 1 },
+      summary: "Added the release checklist.",
+      creates: [{ title: "Release checklist", priority: "medium", clientRequestId: "c1-request" }],
+      updates: [],
+      statusChanges: [],
+      deletes: [],
+      comments: [],
+      dependencies: [],
+      risks: [],
+      questionsForUser: [],
+    };
+    const notesPlan = {
+      agentId: "notes_vault",
+      summary: "One new note.",
+      operations: [{ type: "create", content: "Release moved to Friday." }],
+      blocked: [],
+    };
+    const projectPlan = {
+      summary: "Archive Internal Tools.",
+      creates: [],
+      updates: [],
+      archives: [{ projectId: 3, projectTitle: "Internal Tools", rationale: "Moved to the platform team." }],
+      warnings: [],
+      questions: [],
+    };
+    // The auto-applied plan is second, where it used to be dropped.
+    const plans = [
+      { kind: "notes", draftId: "d_notes", plan: notesPlan },
+      { kind: "tasks", draftId: "d_tasks", plan: taskPlan, autoApplied: { changed: 1 } },
+      { kind: "project_manager", draftId: "d_projects", plan: projectPlan },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        ["start", { conversationId: "conv_many" }],
+        [
+          "result",
+          {
+            draftId: "d_a1",
+            conversationId: "conv_many",
+            latencyMs: 10,
+            a1: {
+              intent: { type: "handoff" },
+              handoffs: [
+                { targetAgent: "notes_vault", userIntent: "note the new date" },
+                { targetAgent: "task_planner", userIntent: "add a release checklist" },
+                { targetAgent: "project_manager", userIntent: "archive Internal Tools" },
+                { targetAgent: "events_publisher", userIntent: "move the launch event" },
+              ],
+            },
+            plans,
+            plan: plans[0],
+            handoffErrors: ["Invalid A4 plan JSON: region"],
+            handoffFailures: [
+              { targetAgent: "events_publisher", message: "Invalid A4 plan JSON: region" },
+            ],
+          },
+        ],
+      ]),
+    );
+
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "do all four");
+    await user.click(screen.getByText("Send"));
+
+    // The notes plan: its own card, waiting.
+    expect(await screen.findByText(/I’ll create the note for you/)).toBeInTheDocument();
+    // The auto-applied task plan: a receipt and Undo.
+    expect(screen.getByText(/Odysseus saved 1 change without asking/)).toBeInTheDocument();
+    expect(screen.getByTestId("undo-tasks-d_tasks")).toBeInTheDocument();
+    // The project plan: its own card with Confirm.
+    expect(screen.getByText("Internal Tools")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm project changes" })).toBeInTheDocument();
+    // The failed agent: a friendly line, not the validation error.
+    expect(screen.getByText(/Iris could not draft its part/)).toBeInTheDocument();
+    expect(screen.queryByText(/Invalid A4 plan JSON/)).not.toBeInTheDocument();
+
+    // In A1's order.
+    const order = [
+      screen.getByText(/I’ll create the note for you/),
+      screen.getByText(/Odysseus saved 1 change/),
+      screen.getByText("Internal Tools"),
+      screen.getByText(/Iris could not draft/),
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
+  it("says which agent failed when no plan came back", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        ["start", { conversationId: "conv_fail" }],
+        [
+          "result",
+          {
+            draftId: "d_a1",
+            conversationId: "conv_fail",
+            latencyMs: 10,
+            a1: {
+              intent: { type: "handoff" },
+              handoffs: [{ targetAgent: "project_manager", userIntent: "archive it" }],
+            },
+            plans: [],
+            handoffErrors: ["timeout"],
+            handoffFailures: [{ targetAgent: "project_manager", message: "timeout" }],
+          },
+        ],
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "archive it");
+    await user.click(screen.getByText("Send"));
+    expect(await screen.findByText(/Daedalus could not draft its part/)).toBeInTheDocument();
+    expect(screen.queryByText("timeout")).not.toBeInTheDocument();
+  });
+});

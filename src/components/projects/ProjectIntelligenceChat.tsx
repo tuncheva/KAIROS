@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   useAgentStream,
+  type AgentPlan,
   type AgentTurnPayload,
 } from "~/hooks/useAgentStream";
 import { useTranslations } from "next-intl";
@@ -351,6 +352,15 @@ function clampText(s: string, max = 20_000): string {
   if (s.length <= max) return s;
   return s.slice(0, max);
 }
+
+/** The sub-agent that drafts each kind of plan, for the avatar on its card. */
+const AGENT_FOR_PLAN_KIND: Record<AgentPlan["kind"], string> = {
+  tasks: "task_planner",
+  notes: "notes_vault",
+  events: "events_publisher",
+  org: "org_admin",
+  project_manager: "project_manager",
+};
 
 /** Replace the LAST thinking/sub-agent sentinel in messages with a real message. */
 function replaceThinking(
@@ -1001,11 +1011,34 @@ export function ProjectIntelligenceChat(props: {
   }, []);
 
 
-  /** Render a sub-agent's plan into chat text, previews and action buttons. */
+  /**
+   * One localized line per sub-agent that failed, for beside the plans that
+   * succeeded. The raw error is a model or validation message and stays in the
+   * server log; an older server that sends only `handoffErrors` gets those.
+   */
+  const failureLines = useCallback(
+    (payload: AgentTurnPayload): string[] =>
+      payload.handoffFailures
+        ? payload.handoffFailures.map((f) =>
+            t("handoffFailed", { name: agentLabels.name(f.targetAgent) }),
+          )
+        : (payload.handoffErrors ?? []),
+    [agentLabels, t],
+  );
+
+  /**
+   * Render one sub-agent's plan into chat text, previews and action buttons.
+   *
+   * `first` is the plan A1 asked for first: only it may fall back to A1's own
+   * answer for its prose, or every card of a multi-plan turn would repeat it.
+   */
   const buildPlanMessage = useCallback(
-    (payload: AgentTurnPayload): Omit<ChatMsg & { role: "agent" }, "role"> => {
+    (
+      payload: AgentTurnPayload,
+      plan: AgentPlan | undefined,
+      first: boolean,
+    ): Omit<ChatMsg & { role: "agent" }, "role"> => {
       const msgId = generateMsgId();
-      const plan = payload.plan;
 
       /*
        * The prose to show when a plan has nothing to confirm.
@@ -1018,7 +1051,8 @@ export function ProjectIntelligenceChat(props: {
        */
       const planSummary = (plan?.plan as { summary?: string } | undefined)
         ?.summary;
-      const summary = planSummary ?? payload.a1.answer?.summary;
+      const summary =
+        planSummary ?? (first ? payload.a1.answer?.summary : undefined);
 
       if (!plan) {
         const text = [
@@ -1029,7 +1063,7 @@ export function ProjectIntelligenceChat(props: {
           ...(payload.a1.clarify?.options ?? []).map((o) => asBullet(o)),
           ...(payload.a1.answer?.details ?? []).map((d) => asBullet(d)),
           // E-2: a turn can now fail more than one handoff, so this is a list.
-          ...(payload.handoffErrors ?? []),
+          ...failureLines(payload),
         ]
           .filter(Boolean)
           .join("\n");
@@ -1454,7 +1488,46 @@ export function ProjectIntelligenceChat(props: {
         eventPreviews: eventPreviews.length > 0 ? eventPreviews : undefined,
       };
     },
-    [agentLabels, generateMsgId, t],
+    [agentLabels, failureLines, generateMsgId, t],
+  );
+
+  /**
+   * Every plan of a turn, one message each, in the order A1 asked for them.
+   *
+   * This used to render `payload.plan` alone. A turn that handed off to two or
+   * three agents showed the first plan and dropped the rest — and a dropped
+   * plan that had applied itself (a small task or notes change) had already
+   * changed the workspace with no receipt and no Undo on screen. Failed
+   * handoffs follow as one localized line each.
+   */
+  const buildPlanMessages = useCallback(
+    (
+      payload: AgentTurnPayload,
+    ): Array<Omit<ChatMsg & { role: "agent" }, "role">> => {
+      const plans =
+        payload.plans && payload.plans.length > 0
+          ? payload.plans
+          : payload.plan
+            ? [payload.plan]
+            : [];
+      if (plans.length === 0) return [buildPlanMessage(payload, undefined, true)];
+
+      const messages: Array<Omit<ChatMsg & { role: "agent" }, "role">> =
+        plans.map((plan, i) => ({
+          ...buildPlanMessage(payload, plan, i === 0),
+          agentId: AGENT_FOR_PLAN_KIND[plan.kind],
+        }));
+      const failures = failureLines(payload);
+      if (failures.length > 0) {
+        messages.push({
+          text: failures.join("\n"),
+          createdAt: new Date(),
+          msgId: generateMsgId(),
+        });
+      }
+      return messages;
+    },
+    [buildPlanMessage, failureLines, generateMsgId],
   );
 
   const { send: sendTurn, cancel: cancelTurn } = useAgentStream({
@@ -1518,15 +1591,20 @@ export function ProjectIntelligenceChat(props: {
 
       props.onConversationChange?.(payload.conversationId);
       props.onBusyChange?.(false);
-      setMessages((prev) =>
-        replaceThinking(prev, {
-          ...buildPlanMessage(payload),
+      const [firstMessage, ...rest] = buildPlanMessages(payload);
+      setMessages((prev) => [
+        ...replaceThinking(prev, {
+          ...firstMessage!,
           agentId:
+            firstMessage!.agentId ??
             payload.a1.handoff?.targetAgent ??
             payload.a1.handoffs?.[0]?.targetAgent,
         }),
-      );
-      if (payload.plan?.kind === "tasks") void utils.task.invalidate();
+        ...rest.map((m) => ({ role: "agent" as const, ...m })),
+      ]);
+      if (payload.plans?.some((p) => p.kind === "tasks")) {
+        void utils.task.invalidate();
+      }
       // An auto-applied plan already changed the workspace; refresh what shows it.
       if (payload.plans?.some((p) => p.autoApplied)) {
         void utils.task.invalidate();

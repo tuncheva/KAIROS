@@ -1444,7 +1444,8 @@
       "oneSidedNoteNamed": "Les deux n’affectent que votre côté. {name} garde l’historique complet.",
       "deleteForEveryone": "Supprimer pour tous"
     },
-    "autoApplied": "{name} a enregistré {count, plural, one {# changement} other {# changements}} sans demander, comme choisi dans Paramètres → IA. Vous pouvez l’annuler pendant les 10 prochaines minutes."
+    "autoApplied": "{name} a enregistré {count, plural, one {# changement} other {# changements}} sans demander, comme choisi dans Paramètres → IA. Vous pouvez l’annuler pendant les 10 prochaines minutes.",
+    "handoffFailed": "{name} n’a pas pu préparer sa part de cette demande. Redemandez-la séparément."
   },
   "staticPages": {
     "backHome": "Retour à l'accueil",

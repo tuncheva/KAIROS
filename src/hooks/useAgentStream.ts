@@ -59,6 +59,8 @@ export interface AgentTurnPayload {
   /** The first plan, for callers that only render one. */
   plan?: AgentPlan;
   handoffErrors: string[];
+  /** The same failures, with the agent each belongs to. Absent from older servers. */
+  handoffFailures?: Array<{ targetAgent: string; message: string }>;
   conversationId: string;
   latencyMs: number;
 }

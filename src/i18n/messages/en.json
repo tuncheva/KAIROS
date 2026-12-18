@@ -2619,7 +2619,8 @@
     "projectRefused": "{count} operation(s) were refused by the server:",
     "confirmProjectChanges": "Confirm project changes",
     "applyProjectChanges": "Apply project changes",
-    "autoApplied": "{name} saved {count, plural, one {# change} other {# changes}} without asking, as you chose in Settings → AI. You can undo it for the next 10 minutes."
+    "autoApplied": "{name} saved {count, plural, one {# change} other {# changes}} without asking, as you chose in Settings → AI. You can undo it for the next 10 minutes.",
+    "handoffFailed": "{name} could not draft its part of this request. Ask it again on its own."
   },
   "onboarding": {
     "welcome": {

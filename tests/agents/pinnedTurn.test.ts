@@ -135,6 +135,9 @@ describe("Auto — unchanged by the picker", () => {
 
     expect(result.plans).toEqual([]);
     expect(result.handoffErrors).toEqual(["planner exploded"]);
+    expect(result.handoffFailures).toEqual([
+      { targetAgent: "task_planner", message: "planner exploded" },
+    ]);
   });
 });
 
