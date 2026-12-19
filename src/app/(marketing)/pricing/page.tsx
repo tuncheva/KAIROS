@@ -38,7 +38,14 @@ export default async function PricingPage() {
           Back home
         </Link>
 
-        <h1 className="mt-10 max-w-[18ch] font-display text-[clamp(2.5rem,6vw,4rem)] leading-[1.05] font-normal">
+        {/* Mono eyebrow led by a short accent rule: the landing's section
+            marker, so the page reads as part of the same site. */}
+        <p className="mt-14 flex items-center gap-3 font-mono text-[11px] uppercase tracking-[0.18em] text-fg-tertiary">
+          <span aria-hidden className="h-px w-8 bg-accent-primary" />
+          Pricing
+        </p>
+
+        <h1 className="mt-5 max-w-[18ch] font-display text-[clamp(2.5rem,6vw,4rem)] leading-[1.05] font-normal tracking-[-0.02em]">
           Sell anticipation, not allowance
         </h1>
 

@@ -1905,6 +1905,35 @@ summary,
 }
 .k-lift:hover:not(:disabled) svg { transform: translateX(4px); }
 
+/* ─── Pricing page ───
+   The plan cards rise in one after another (Animista's `slide-in-bottom`,
+   cut from 1000px to 24px of travel so it reads as settling, not arriving),
+   and lift a little under the cursor. The toggle's thumb slides between the
+   two segments. Everything that moves sits inside the reduced-motion query. */
+@keyframes k-plan-in {
+  0% { opacity: 0; transform: translateY(24px); }
+  100% { opacity: 1; transform: none; }
+}
+.k-plan {
+  transition: border-color 0.35s, box-shadow 0.35s;
+}
+.k-plan:hover {
+  border-color: rgb(var(--accent-primary) / 0.6);
+  box-shadow: 0 24px 48px -32px rgb(var(--accent-primary) / 0.45);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* `backwards`, not `both`: holding the end frame would pin `transform: none`
+     and the hover lift below could never apply. */
+  .k-plan {
+    animation: k-plan-in 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) backwards;
+    animation-delay: calc(var(--k-plan-i, 0) * 90ms + 80ms);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.25, 1),
+      border-color 0.35s, box-shadow 0.35s;
+  }
+  .k-plan:hover { transform: translateY(-4px); }
+  .k-plan-thumb { transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.25, 1); }
+}
+
 /* A headline line's mask. The inner `.k-in-line` slides up through it. */
 .k-mask {
   display: block;
