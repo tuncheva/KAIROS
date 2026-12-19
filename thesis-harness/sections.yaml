@@ -25,7 +25,7 @@ sections:
   - {id: "1.5", title: "Безопасност и запазване на човешкия контрол", en: "Safety and human control"}
   - {id: "1.6", title: "Конкурентен анализ", en: "Competitor analysis", paths: ["docs/business/competitor-*"]}
   - {id: "1.7", title: "SWOT анализ", en: "SWOT"}
-  - {id: "1.8", title: "Икономически аспекти", en: "Economics, pricing, plans", paths: ["docs/business/**", "src/server/billing/**", "src/components/marketing/PricingTable.tsx", "scripts/stripe-*"]}
+  - {id: "1.8", title: "Икономически аспекти", en: "Economics, pricing, plans", paths: ["docs/business/**", "src/server/billing/**", "src/components/marketing/PricingTable.tsx", "src/components/marketing/PlanComparison.tsx", "src/app/(marketing)/pricing/**", "scripts/stripe-*"]}
   - {id: "2", title: "Глава втора – Проектиране, реализация и оценка", en: "Chapter 2: design and implementation"}
   - {id: "2.1", title: "Използвани технологии", en: "Technologies and libraries", paths: ["package.json"]}
   - {id: "2.2", title: "Външни системи и услуги", en: "External services (Resend, UploadThing, Stripe, OAuth, maps, push)", paths: ["src/server/email/**", "src/server/geo/**", "src/server/calendar/**", "src/app/api/stripe/**", "src/app/api/uploadthing/**", "src/app/api/calendar/**", ".env.example"]}

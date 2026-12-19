@@ -1932,7 +1932,24 @@ summary,
   }
   .k-plan:hover { transform: translateY(-4px); }
   .k-plan-thumb { transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.25, 1); }
+  /* A price that changes with the toggle drops in from just above, out of a
+     slight blur (Animista's `slide-in-blurred-top`, with 8px of travel in
+     place of 1000px and no vertical stretch). */
+  .k-price {
+    display: inline-block;
+    animation: k-price-in 0.4s cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  }
 }
+@keyframes k-price-in {
+  0% { opacity: 0; transform: translateY(-8px); filter: blur(6px); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+/* Comparison rows take the faint wash `.k-item` uses, so the eye can follow a
+   line across four columns. Colour only — no movement to reduce.
+   Laid over each cell as an inset shadow rather than set on the row, because
+   the pinned label and the Pro column paint opaque backgrounds of their own. */
+.k-compare-row > * { transition: box-shadow 0.25s ease; }
+.k-compare-row:hover > * { box-shadow: inset 0 0 0 100vmax rgb(var(--fg-primary) / 0.035); }
 
 /* A headline line's mask. The inner `.k-in-line` slides up through it. */
 .k-mask {

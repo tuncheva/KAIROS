@@ -12,7 +12,14 @@ import {
   type BillingInterval,
 } from "~/lib/plans";
 import type { PlanId } from "~/lib/entitlements";
-import { ArrowRight, Check, Sparkles } from "~/components/ui/icons";
+import {
+  ArrowRight,
+  Check,
+  MessageCircle,
+  Radar,
+  Sparkles,
+  Users,
+} from "~/components/ui/icons";
 
 /**
  * The three tiers, on the public page.
@@ -133,6 +140,16 @@ function billingHref(plan: "pro" | "team", interval: BillingInterval): string {
   return `/settings?section=billing&plan=${plan}&interval=${interval}`;
 }
 
+/**
+ * One mark per plan, saying what the tier *does* rather than how big it is:
+ * Free answers when asked, Pro watches on a schedule, Team spans people.
+ */
+const PLAN_ICON = {
+  free: MessageCircle,
+  pro: Radar,
+  team: Users,
+} as const;
+
 function PlanColumn({
   plan,
   index,
@@ -152,12 +169,17 @@ function PlanColumn({
   // an accent hairline round the card and an accent rule across its top —
   // accent as flat ink on a hairline, never a fill or a gradient.
   const featured = plan === "pro";
+  const Icon = PLAN_ICON[plan];
 
   return (
     <div
       // The stagger index feeds the entrance delay in `.k-plan`.
       style={{ "--k-plan-i": index } as CSSProperties}
+      // Pro leads on a phone, where the three stack and only the first is seen
+      // without scrolling; from `lg` up the order is the price order again.
       className={`k-plan relative flex flex-col gap-6 rounded-lg border p-7 ${
+        featured ? "order-first lg:order-none" : ""
+      } ${
         featured
           ? "border-accent-primary/60 bg-bg-elevated"
           : "border-border-medium bg-bg-primary"
@@ -171,12 +193,24 @@ function PlanColumn({
       ) : null}
 
       <div>
-        <p className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.18em] text-fg-tertiary">
-          {featured ? (
-            <Sparkles size={13} aria-hidden className="text-accent-primary" />
-          ) : null}
-          {plan}
-        </p>
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-sm border ${
+              featured
+                ? "border-accent-primary/50 text-accent-primary"
+                : "border-border-medium text-fg-secondary"
+            }`}
+          >
+            <Icon size={16} strokeWidth={1.75} />
+          </span>
+          <p className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.18em] text-fg-tertiary">
+            {plan}
+            {featured ? (
+              <Sparkles size={12} aria-hidden className="text-accent-primary" />
+            ) : null}
+          </p>
+        </div>
         <h2 className="mt-3 font-display text-[28px] leading-[1.1] font-normal tracking-[-0.01em] text-fg-primary">
           {descriptor.name}
         </h2>
@@ -189,7 +223,12 @@ function PlanColumn({
         {descriptor.pricing ? (
           <>
             <p className="flex items-baseline gap-2">
-              <span className="font-display text-[44px] leading-none tracking-[-0.02em]">
+              {/* Keyed on the interval so the figure remounts, and replays its
+                  entrance, each time the toggle changes it. */}
+              <span
+                key={interval}
+                className="k-price font-display text-[44px] leading-none tracking-[-0.02em]"
+              >
                 {formatEuro(priceFor(plan as "pro" | "team", interval))}
               </span>
               <span className="text-[13px] text-fg-tertiary">
