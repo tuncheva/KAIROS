@@ -10,6 +10,7 @@
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts && tsx scripts/fix-migration-journal.ts",
     "db:migrate": "dotenv -e .env -- drizzle-kit migrate --config=drizzle.config.ts",
     "db:push": "dotenv -e .env -- drizzle-kit push --config=drizzle.config.ts",
+    "db:seed": "dotenv -e .env -- tsx --tsconfig scripts/tsconfig.scripts.json scripts/seed-demo.ts",
     "db:studio": "dotenv -e .env -- drizzle-kit studio --config=drizzle.config.ts",
     "db:embed": "dotenv -e .env -- tsx --conditions=react-server scripts/embed-backfill.ts",
     "db:geocode": "dotenv -e .env -- tsx --conditions=react-server scripts/geocode-backfill.ts",
