@@ -3,3 +3,6 @@
 /work/
 __pycache__/
 *.pyc
+# The student's own assignment form (бланка) carries personal data: its
+# requirement profile is built and used locally, never committed.
+/requirements/zadanie/
