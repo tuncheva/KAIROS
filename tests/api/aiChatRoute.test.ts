@@ -314,3 +314,71 @@ describe("POST /api/ai/chat — a long turn", () => {
     error.mockRestore();
   });
 });
+
+/**
+ * The route forwarded `err.message`, which the model client writes for the
+ * log: a provider's response body on a 400, the name of a missing environment
+ * variable and the advice to edit `.env` when there is no key.
+ */
+describe("POST /api/ai/chat — what a failure tells the user", () => {
+  const silence = () => vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  it("sends a code and a safe sentence, never the provider's body", async () => {
+    const { LlmHttpError } = await import("~/server/llm/core/modelClient");
+    const body =
+      '[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]';
+    runAgentTurn.mockRejectedValue(new LlmHttpError(400, body));
+    silence();
+
+    const res = await POST(chatRequest({ message: "Здравей" }));
+    const text = await res.text();
+
+    expect(events(text).at(-1)).toEqual({
+      event: "error",
+      data: { code: "AI_BAD_REQUEST", message: "The assistant could not process this request." },
+    });
+    expect(text).not.toContain("API key not valid");
+  });
+
+  it("does not name the missing configuration", async () => {
+    const { LlmNotConfiguredError } = await import("~/server/llm/core/modelClient");
+    runAgentTurn.mockRejectedValue(
+      new LlmNotConfiguredError("LLM_API_KEY_GEMINI (or LLM_API_KEY) is not set. Add your provider key to .env"),
+    );
+    silence();
+
+    const text = await (await POST(chatRequest({ message: "Здравей" }))).text();
+
+    expect(events(text).at(-1)?.data).toMatchObject({ code: "AI_NOT_CONFIGURED" });
+    expect(text).not.toMatch(/LLM_API_KEY|\.env/);
+  });
+
+  it("gives an unexpected failure a generic code", async () => {
+    runAgentTurn.mockRejectedValue(new Error("connection to 10.0.0.4:5432 refused"));
+    silence();
+
+    const text = await (await POST(chatRequest({ message: "Здравей" }))).text();
+
+    expect(events(text).at(-1)?.data).toMatchObject({ code: "AI_FAILED" });
+    expect(text).not.toContain("10.0.0.4");
+  });
+
+  it("replaces a sub-agent's raw error with a code", async () => {
+    runAgentTurn.mockResolvedValue({
+      ...turnResult("Готово."),
+      handoffErrors: ["Invalid A2 plan JSON: Exhausted repair attempts"],
+    });
+
+    const text = await (await POST(chatRequest({ message: "Планирай" }))).text();
+
+    expect(events(text).at(-1)?.data).toMatchObject({ handoffErrors: [{ code: "AI_FAILED" }] });
+    expect(text).not.toContain("Exhausted repair attempts");
+  });
+
+  it("refuses an over-long message with a code", async () => {
+    const res = await POST(chatRequest({ message: "x".repeat(20_001) }));
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: "MESSAGE_TOO_LONG" });
+  });
+});

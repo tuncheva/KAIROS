@@ -255,6 +255,97 @@ describe("ProjectIntelligenceChat", () => {
     expect(screen.getByText("Send")).not.toBeDisabled();
   });
 
+  /* ---- Failures ---- */
+
+  /**
+   * The bubble used to read "Something went wrong: LLM request failed (400):
+   * [{"error":…}]" — the server's English log message. Codes are translated;
+   * text the server sends is never shown.
+   */
+  it("translates an error code instead of showing the server's text", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        ["start", { conversationId: "conv_1" }],
+        ["error", { code: "AI_BAD_REQUEST", message: "LLM request failed (400): API key not valid" }],
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(
+      await screen.findByText("The assistant could not process this request. Try rephrasing it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/API key not valid/)).not.toBeInTheDocument();
+  });
+
+  it("shows a generic line for an error without a code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([["error", { message: "connection to 10.0.0.4:5432 refused" }]]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(await screen.findByText("Something went wrong. Please try again.")).toBeInTheDocument();
+    expect(screen.queryByText(/10\.0\.0\.4/)).not.toBeInTheDocument();
+  });
+
+  it("translates a refusal that comes before the stream", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "message is too long", code: "MESSAGE_TOO_LONG" }), {
+          status: 413,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(
+      await screen.findByText("Your message is too long. Shorten it and send it again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("message is too long")).not.toBeInTheDocument();
+  });
+
+  it("names the sub-agent that failed, without its raw error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        [
+          "result",
+          {
+            draftId: "draft_1",
+            conversationId: "conv_1",
+            latencyMs: 10,
+            a1: { intent: { type: "answer" }, answer: { summary: "Here is what I found." } },
+            plans: [],
+            handoffErrors: [
+              { agent: "task_planner", code: "AI_UNAVAILABLE" },
+              "Invalid A2 plan JSON: Exhausted repair attempts",
+            ],
+          },
+        ],
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "plan it");
+    await user.click(screen.getByText("Send"));
+
+    expect(await screen.findByText(/could not finish: The AI assistant is temporarily unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/A specialist agent could not finish: Something went wrong/)).toBeInTheDocument();
+    expect(screen.queryByText(/Exhausted repair attempts/)).not.toBeInTheDocument();
+  });
+
   /* ---- Thinking indicator ---- */
 
   it("shows thinking dots for non-greeting non-task messages", async () => {

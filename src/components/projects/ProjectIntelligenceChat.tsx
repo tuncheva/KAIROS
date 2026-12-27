@@ -357,6 +357,30 @@ function clampText(s: string, max = 20_000): string {
   return s.slice(0, max);
 }
 
+/**
+ * The `chat` message for an AI failure code.
+ *
+ * The bubble used to show the server's English `err.message` — a provider's
+ * response body, the name of a missing environment variable — inside
+ * "Something went wrong: …". Codes are what the server and the stream hook
+ * now send; an unknown or missing one gets the generic line, never raw text.
+ */
+const AI_ERROR_KEYS: Record<string, string> = {
+  AI_UNAVAILABLE: "aiUnavailable",
+  AI_NOT_CONFIGURED: "errors.notConfigured",
+  AI_BAD_REQUEST: "errors.badRequest",
+  AI_TRUNCATED: "errors.truncated",
+  AI_BUDGET_EXCEEDED: "errors.budgetExceeded",
+  MESSAGE_TOO_LONG: "errors.messageTooLong",
+  SESSION_EXPIRED: "errors.sessionExpired",
+  CONNECTION_CLOSED: "errors.connectionClosed",
+  NETWORK: "errors.network",
+};
+
+function aiErrorKey(code: string | undefined): string {
+  return (code ? AI_ERROR_KEYS[code] : undefined) ?? "errors.generic";
+}
+
 /** A reply still being written: the dots, the sub-agent bar, or streamed text. */
 function isPendingReply(m: ChatMsg | undefined): boolean {
   return (
@@ -1061,7 +1085,15 @@ export function ProjectIntelligenceChat(props: {
           ...(payload.a1.clarify?.options ?? []).map((o) => asBullet(o)),
           ...(payload.a1.answer?.details ?? []).map((d) => asBullet(d)),
           // E-2: a turn can now fail more than one handoff, so this is a list.
-          ...(payload.handoffErrors ?? []),
+          // Translated from codes: the raw messages were Zod dumps and
+          // provider bodies.
+          ...(payload.handoffErrors ?? []).map((entry) => {
+            const failure = typeof entry === "string" ? { code: "AI_FAILED" } : entry;
+            const reason = t(aiErrorKey(failure.code));
+            return failure.agent
+              ? t("errors.handoffFailed", { agent: agentLabels.name(failure.agent), reason })
+              : t("errors.handoffFailedUnnamed", { reason });
+          }),
         ]
           .filter(Boolean)
           .join("\n");
@@ -1573,7 +1605,8 @@ export function ProjectIntelligenceChat(props: {
     },
     onError: (message, isRateLimit, code) => {
       setProgressLabel(null);
-      pushTrail({ kind: "error", label: tc("trailFailed"), detail: message });
+      const shown = isRateLimit ? t("dailyLimitReached") : t(aiErrorKey(code));
+      pushTrail({ kind: "error", label: tc("trailFailed"), detail: shown });
       props.onBusyChange?.(false);
       if (isRateLimit) {
         setRateLimitPopup({ show: true, message });
@@ -1586,15 +1619,7 @@ export function ProjectIntelligenceChat(props: {
         );
         return;
       }
-      setMessages((prev) =>
-        replaceThinking(prev, {
-          text:
-            code === "AI_UNAVAILABLE"
-              ? t("aiUnavailable")
-              : t("somethingWentWrong", { error: message }),
-          createdAt: new Date(),
-        }),
-      );
+      setMessages((prev) => replaceThinking(prev, { text: shown, createdAt: new Date() }));
     },
   });
 
@@ -1951,12 +1976,12 @@ export function ProjectIntelligenceChat(props: {
                 <Sparkles size={28} style={{ color: "rgb(var(--accent-primary))" }} />
               </div>
               <h3 className="font-display text-[19px] leading-tight font-normal text-fg-primary">
-                You&apos;ve reached your limit for messages to KAIROS
+                {t("limitPopup.title")}
               </h3>
               <p className="text-sm text-fg-secondary leading-relaxed">
-                You can send up to {rateLimitQuery.data?.limit ?? 50} AI messages per day.
+                {t("limitPopup.body", { limit: rateLimitQuery.data?.limit ?? 50 })}
                 {rateLimitQuery.data?.resetsAt && (
-                  <> Your limit resets at{" "}
+                  <> {t("limitPopup.resetsAt")}{" "}
                     <span className="font-semibold text-fg-primary">
                       {new Date(rateLimitQuery.data.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </span>.
@@ -1969,7 +1994,7 @@ export function ProjectIntelligenceChat(props: {
                 className="mt-2 px-6 py-2.5 rounded-md text-sm font-semibold text-tui-on-accent transition-all hover:opacity-90 active:scale-95"
                 style={{ backgroundColor: "rgb(var(--accent-primary))" }}
               >
-                Got it
+                {t("limitPopup.dismiss")}
               </button>
             </div>
           </div>

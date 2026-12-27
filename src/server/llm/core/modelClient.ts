@@ -541,6 +541,22 @@ export class LlmUnavailableError extends Error {
   }
 }
 
+/**
+ * The model client has no key, endpoint or model to use.
+ *
+ * The message names the missing variable, which is what the operator reading
+ * the log needs — and exactly what a user must not be shown. `code` is what
+ * reaches the client.
+ */
+export class LlmNotConfiguredError extends Error {
+  readonly code = "AI_NOT_CONFIGURED";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "LlmNotConfiguredError";
+  }
+}
+
 /** An upstream HTTP failure, carrying the status so callers can branch on it. */
 export class LlmHttpError extends Error {
   readonly status: number;
@@ -1137,17 +1153,17 @@ function assertConfigured(): void {
     : "LLM_API_KEY";
   if (!apiKey) {
     log.error(`${keyVar} is not set — every AI feature will fail`);
-    throw new Error(
+    throw new LlmNotConfiguredError(
       `${keyVar} is not set. Add your provider key to .env (see .env.example).`,
     );
   }
   if (!baseUrl) {
-    throw new Error(
+    throw new LlmNotConfiguredError(
       "LLM_BASE_URL is not set, and no LLM_PROVIDER preset supplied one. Add either to .env (see .env.example).",
     );
   }
   if (models.length === 0) {
-    throw new Error(
+    throw new LlmNotConfiguredError(
       "LLM_MODEL is not set, and no LLM_PROVIDER preset supplied one. Add either to .env (see .env.example).",
     );
   }

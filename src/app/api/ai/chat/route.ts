@@ -43,16 +43,12 @@ import {
 import { isPinnable } from "~/server/llm/agents/registry";
 import { resolvePageContext } from "~/server/llm/context/pageContext";
 import { parsePageContext } from "~/lib/pageContext";
-import { LlmUnavailableError } from "~/server/llm/core/modelClient";
+import { publicAiError } from "~/server/llm/core/errorCodes";
 import {
   isUserReasoningEffort,
   withUserReasoningEffort,
 } from "~/server/llm/core/effortScope";
-import {
-  INTERACTIVE_RUN,
-  RunBudget,
-  RunBudgetExceededError,
-} from "~/server/llm/core/runBudget";
+import { INTERACTIVE_RUN, RunBudget } from "~/server/llm/core/runBudget";
 import { UsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
 import type { TargetAgent } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 import {
@@ -106,6 +102,28 @@ function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+/**
+ * Sub-agent failures as the client may see them.
+ *
+ * Entries were raw `err.message` strings — a Zod dump, "Exhausted repair
+ * attempts", a provider body — glued under the answer. A string becomes a bare
+ * code here; an entry that already carries an agent and a code passes through.
+ */
+function publicHandoffErrors(
+  errors: ReadonlyArray<unknown>,
+): Array<{ agent?: string; code: string }> {
+  return errors.map((entry) => {
+    if (entry && typeof entry === "object" && "code" in entry) {
+      const { agent, code } = entry as { agent?: unknown; code?: unknown };
+      return {
+        ...(typeof agent === "string" ? { agent } : {}),
+        code: typeof code === "string" ? code : "AI_FAILED",
+      };
+    }
+    return { code: "AI_FAILED" };
+  });
+}
+
 /** The assistant row for a turn: A1's output, plus the sub-agents' replies when there are any. */
 function storedTurn(result: AgentTurnResult) {
   const replies = handoffReplies(result.plans);
@@ -116,23 +134,29 @@ export async function POST(request: Request) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
+    return Response.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
   }
 
   let body: ChatRequestBody;
   try {
     body = (await request.json()) as ChatRequestBody;
   } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    return Response.json({ error: "Invalid JSON body", code: "BAD_REQUEST" }, { status: 400 });
   }
 
   const message =
     typeof body.message === "string" ? body.message.trim() : "";
   if (!message) {
-    return Response.json({ error: "message is required" }, { status: 400 });
+    return Response.json(
+      { error: "message is required", code: "MESSAGE_REQUIRED" },
+      { status: 400 },
+    );
   }
   if (message.length > MAX_MESSAGE_CHARS) {
-    return Response.json({ error: "message is too long" }, { status: 413 });
+    return Response.json(
+      { error: "message is too long", code: "MESSAGE_TOO_LONG", maxChars: MAX_MESSAGE_CHARS },
+      { status: 413 },
+    );
   }
 
   const projectId =
@@ -188,10 +212,14 @@ export async function POST(request: Request) {
   // budget, refused before any model call.
   try {
     await consumeRateLimit(userId, (await entitlementsFor(ctx)).aiRequestsPerDay);
-  } catch (err) {
-    const detail =
-      err instanceof Error ? err.message : "Rate limit exceeded";
-    return Response.json({ error: detail, code: "TOO_MANY_REQUESTS" }, { status: 429 });
+  } catch {
+    // The limiter's own message is English with a server-formatted time; the
+    // client has the plan's numbers from `agent.rateLimit` and says it in the
+    // user's language.
+    return Response.json(
+      { error: "Daily AI message limit reached.", code: "TOO_MANY_REQUESTS" },
+      { status: 429 },
+    );
   }
 
   // One select for the conversation, one for its recent turns — see
@@ -375,24 +403,22 @@ export async function POST(request: Request) {
         // "temporarily unavailable" — an answer the user never saw, to a
         // question that was not the problem.
         if (!request.signal.aborted) turn = { result, latencyMs, usage: meter.usage() };
-        send("result", { ...result, conversationId, latencyMs });
+        send("result", {
+          ...result,
+          handoffErrors: publicHandoffErrors(result.handoffErrors),
+          conversationId,
+          latencyMs,
+        });
       } catch (err) {
         if (request.signal.aborted) {
           log.info("agent turn stopped: the client went away", { conversationId });
           return;
         }
         log.error("agent turn failed", { err });
-        send("error", {
-          message:
-            err instanceof Error
-              ? err.message
-              : "The assistant failed to answer.",
-          // Lets the client show its own localised "try again later" instead of
-          // an English message, when every model in the chain is down.
-          ...(err instanceof LlmUnavailableError || err instanceof RunBudgetExceededError
-            ? { code: err.code }
-            : {}),
-        });
+        // A code and a safe sentence, never `err.message`: that is written for
+        // the log, and carried provider response bodies and the name of the
+        // missing environment variable into the chat bubble.
+        send("error", publicAiError(err));
       } finally {
         clearInterval(heartbeat);
         closed = true;
