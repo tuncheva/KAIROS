@@ -36,6 +36,8 @@
 
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { env } from "~/env";
 import { createLogger } from "~/server/logger";
 import { currentUserReasoningEffort } from "./effortScope";
@@ -711,14 +713,32 @@ function toWireTools(tools: ToolDefinition[]): Array<Record<string, unknown>> {
   }));
 }
 
+/**
+ * An id for a tool call the provider sent without one.
+ *
+ * Unique per call rather than `call_<position>`: positional ids repeat every
+ * iteration, so a turn's history ended up with different calls under the same
+ * `tool_call_id`. Nine alphanumerics because that is the strictest format a
+ * provider is known to enforce (Mistral's), and the history can be replayed to
+ * another provider after a failover.
+ */
+/** Gemini has been seen sending `""` for a missing id; treat it as missing. */
+function nonEmpty(value: string | undefined): string | undefined {
+  return value === "" ? undefined : value;
+}
+
+function fallbackToolCallId(): string {
+  return randomUUID().replace(/-/g, "").slice(0, 9);
+}
+
 function readToolCalls(calls: WireToolCall[] | undefined): ToolCall[] {
   if (!Array.isArray(calls)) return [];
   return calls
     .filter((c) => c.function?.name)
-    .map((c, i) => {
+    .map((c) => {
       const extraContent = mergeExtraContent(undefined, c.extra_content);
       return {
-        id: c.id ?? `call_${String(i)}`,
+        id: nonEmpty(c.id) ?? fallbackToolCallId(),
         name: c.function?.name ?? "",
         arguments: c.function?.arguments ?? "{}",
         ...(extraContent ? { extraContent } : {}),
@@ -1326,15 +1346,45 @@ class ToolCallAccumulator {
     number,
     { id: string; name: string; args: string; extra?: Record<string, unknown> }
   >();
+  /** The slot the last delta without an `index` went to. */
+  private lastSlot: number | undefined;
+
+  /**
+   * Which slot a delta belongs to.
+   *
+   * OpenAI numbers every delta with `index`. Gemini's compatible endpoint does
+   * not: it sends each call whole, in a frame of its own, with no index — and
+   * reading the missing index as the position in the frame put every call in
+   * slot 0, keeping the last call's name with every call's arguments glued
+   * together. Without an index, a delta starts a new call when it brings a
+   * different id, or a name while the current call already has one (a name
+   * only ever opens a call; two calls of the same tool look exactly like
+   * that). Anything else continues the current call.
+   */
+  private slotFor(delta: WireToolCall & { index?: number }): number {
+    if (typeof delta.index === "number") return delta.index;
+
+    const current = this.lastSlot === undefined ? undefined : this.byIndex.get(this.lastSlot);
+    const sameId = Boolean(delta.id) && delta.id === current?.id;
+    const startsNewCall =
+      !current ||
+      (Boolean(delta.id) && Boolean(current.id) && !sameId) ||
+      (Boolean(delta.function?.name) && Boolean(current.name) && !sameId);
+    if (!startsNewCall && this.lastSlot !== undefined) return this.lastSlot;
+
+    const slot = this.byIndex.size === 0 ? 0 : Math.max(...this.byIndex.keys()) + 1;
+    this.lastSlot = slot;
+    return slot;
+  }
 
   push(deltas: Array<WireToolCall & { index?: number }> | undefined): void {
     if (!Array.isArray(deltas)) return;
-    for (const [i, delta] of deltas.entries()) {
-      const index = delta.index ?? i;
+    for (const delta of deltas) {
+      const index = this.slotFor(delta);
       const existing = this.byIndex.get(index) ?? { id: "", name: "", args: "" };
       this.byIndex.set(index, {
-        id: delta.id ?? existing.id,
-        name: delta.function?.name ?? existing.name,
+        id: nonEmpty(delta.id) ?? existing.id,
+        name: nonEmpty(delta.function?.name) ?? existing.name,
         args: existing.args + (delta.function?.arguments ?? ""),
         extra: mergeExtraContent(existing.extra, delta.extra_content),
       });
@@ -1345,8 +1395,8 @@ class ToolCallAccumulator {
     return [...this.byIndex.entries()]
       .sort(([a], [b]) => a - b)
       .filter(([, v]) => v.name)
-      .map(([index, v]) => ({
-        id: v.id || `call_${String(index)}`,
+      .map(([, v]) => ({
+        id: v.id || fallbackToolCallId(),
         name: v.name,
         arguments: v.args || "{}",
         ...(v.extra ? { extraContent: v.extra } : {}),

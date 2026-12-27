@@ -136,6 +136,41 @@ describe("tool loop on Gemini's OpenAI-compatible endpoint", () => {
     });
   });
 
+  it("runs parallel calls of one step as separate calls", async () => {
+    script = [
+      geminiToolCallFrames([
+        { id: "fc-1", name: "listProjects", args: { limit: 5 }, signature: "SIG-1" },
+        { id: "fc-2", name: "listTasks", args: { projectId: 7 } },
+      ]),
+      geminiTextFrames("Готово."),
+    ];
+
+    await run();
+
+    expect(listProjects).toHaveBeenCalledWith(ctx, { limit: 5 });
+    expect(listTasks).toHaveBeenCalledWith(ctx, { projectId: 7 });
+    const toolIds = requestBody(1)
+      .messages.filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id);
+    expect(toolIds).toEqual(["fc-1", "fc-2"]);
+  });
+
+  it("gives calls that came without ids distinct ids across iterations", async () => {
+    script = [
+      geminiToolCallFrames([{ id: "", name: "listProjects", args: {}, signature: "SIG-1" }]),
+      geminiToolCallFrames([{ id: "", name: "listProjects", args: {}, signature: "SIG-2" }]),
+      geminiTextFrames("Готово."),
+    ];
+
+    await run();
+
+    const ids = requestBody(2)
+      .messages.filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id as string);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+
   it("keeps each step's own signature across a three-hop turn", async () => {
     script = [
       geminiToolCallFrames([

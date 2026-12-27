@@ -494,6 +494,92 @@ describe("modelClient — Gemini thought signatures", () => {
   });
 });
 
+/**
+ * OpenAI numbers every streamed tool-call delta with `index`; Gemini's
+ * compatible endpoint sends each call whole in its own frame without one. Read
+ * as "position in the frame", every call landed in slot 0: the last name with
+ * every call's arguments glued together.
+ */
+describe("modelClient — streamed tool calls without an index", () => {
+  const frame = (call: Record<string, unknown>) =>
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] })}\n\n`;
+  const finish = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\n`;
+
+  it("keeps calls in separate frames apart", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ id: "fc-a", type: "function", function: { name: "listProjects", arguments: '{"limit":5}' } }),
+        frame({ id: "fc-b", type: "function", function: { name: "listTasks", arguments: '{"projectId":7}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls).toEqual([
+      { id: "fc-a", name: "listProjects", arguments: '{"limit":5}' },
+      { id: "fc-b", name: "listTasks", arguments: '{"projectId":7}' },
+    ]);
+  });
+
+  it("keeps two calls of the same tool apart even without ids", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ id: "", type: "function", function: { name: "listTasks", arguments: '{"projectId":7}' } }),
+        frame({ id: "", type: "function", function: { name: "listTasks", arguments: '{"projectId":8}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls.map((c) => c.arguments)).toEqual([
+      '{"projectId":7}',
+      '{"projectId":8}',
+    ]);
+  });
+
+  it("still joins argument fragments of one indexed call", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ index: 0, id: "c1", type: "function", function: { name: "listTasks", arguments: '{"proj' } }),
+        frame({ index: 0, function: { arguments: 'ectId":7}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+    expect(res.toolCalls).toEqual([
+      { id: "c1", name: "listTasks", arguments: '{"projectId":7}' },
+    ]);
+  });
+
+  /**
+   * `call_0`, `call_1` repeated every iteration, so one turn's history held
+   * different calls under the same `tool_call_id`. Nine alphanumerics is the
+   * strictest format a provider is known to enforce (Mistral's).
+   */
+  it("gives a call without an id one that is unique and portable", async () => {
+    const reply = () =>
+      sseResponse([
+        frame({ type: "function", function: { name: "listProjects", arguments: "{}" } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]);
+    fetchMock.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+
+    const first = (await chatCompletion({ messages: USER })).toolCalls[0]!.id;
+    const second = (await chatCompletion({ messages: USER })).toolCalls[0]!.id;
+
+    expect(first).toMatch(/^[a-zA-Z0-9]{9}$/);
+    expect(second).toMatch(/^[a-zA-Z0-9]{9}$/);
+    expect(first).not.toBe(second);
+  });
+});
+
 describe("modelClient — truncation", () => {
   /**
    * The configured model spends part of its budget on reasoning before writing
