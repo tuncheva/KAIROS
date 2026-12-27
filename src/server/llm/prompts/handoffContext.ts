@@ -12,9 +12,9 @@
  */
 
 /**
- * Keys never shown to a model. `unlockedNotes` carries the plaintext of locked
- * notes for A3's apply-time guard; A3 reads it through its own context builder,
- * and it has no business in a prompt.
+ * Keys never shown to a model. `unlockedNotes` once carried text the client
+ * claimed for locked notes; nothing reads it any more, and a client that still
+ * sends it must not get that text into a prompt either.
  */
 const PRIVATE_KEYS = new Set(["unlockedNotes"]);
 

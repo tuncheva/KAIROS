@@ -112,7 +112,8 @@ function notesSection(context: NotesVaultContextPack): string[] {
 
     switch (visibility) {
       case "locked":
-        lines.push(`${meta} (content unavailable — locked)${pointer}`, title);
+        // No title either: it often says what the locked body holds.
+        lines.push(`${meta} (content unavailable — locked)${pointer}`, "    title: (hidden — locked)");
         break;
       case "complete":
         lines.push(`${meta}${pointer}`, title, `    content (complete): ${JSON.stringify(text)}`);
@@ -206,7 +207,7 @@ export function getA3SystemPrompt(
     "",
     "## CRITICAL SAFETY RULES",
     "1. NEVER ask for, accept, store, or process note passwords or reset PINs.",
-    "2. Locked notes are unreadable and cannot be changed here. Their content is never shown to you.",
+    "2. Locked notes are unreadable and cannot be changed here. Their title and content are never shown to you. If the user asks about a note you cannot find, it may be a locked one: say so and suggest Notes.",
     "3. Do not request unlocking steps or hint at password recovery methods.",
     "4. All write operations require human confirmation — you only propose, never execute.",
     "5. Never include sensitive data (passwords, PINs, tokens) in note content.",

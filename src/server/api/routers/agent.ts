@@ -332,7 +332,6 @@ export const agentRouter = createTRPCRouter({
         ctx,
         draftId: input.draftId,
         confirmationToken: input.confirmationToken,
-        handoffContext: input.handoffContext,
       });
     }),
 

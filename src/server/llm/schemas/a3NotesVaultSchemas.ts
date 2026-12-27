@@ -135,7 +135,6 @@ export const NotesVaultApplyInputSchema = z
   .object({
     draftId: z.string().min(1),
     confirmationToken: z.string().min(1),
-    handoffContext: z.record(z.unknown()).optional(),
   })
   .strict();
 

@@ -97,7 +97,7 @@ export const AGENTS: readonly AgentDescriptor[] = [
     name: DEFAULT_AGENT_NAMES.notes_vault,
     role: "Notes Vault",
     description:
-      "Creates, edits and deletes notes. Locked notes are excluded before their content is ever loaded.",
+      "Creates, edits and deletes notes. Locked notes are never loaded or changed: neither their title nor their text reaches the model.",
     kind: "conversational",
     tools: [],
     operations: ["create note", "update note", "delete note", "generate and create note"],

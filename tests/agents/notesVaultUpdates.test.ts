@@ -76,7 +76,7 @@ describe("A3 prompt shows the notes it may change", () => {
     expect(prompt).toContain(`content (complete): ${JSON.stringify(SHOPPING)}`);
   });
 
-  it("never carries a locked note's text, whatever the client sent", () => {
+  it("never carries a locked note's text or title, whatever the client sent", () => {
     const prompt = getA3SystemPrompt(
       pack({
         notes: [
@@ -93,6 +93,8 @@ describe("A3 prompt shows the notes it may change", () => {
     );
     expect(prompt).toContain("(content unavailable — locked)");
     expect(prompt).not.toContain("Secret entry");
+    // A title like "Diary" or "Bank card" says what the body holds.
+    expect(prompt).not.toContain("Diary");
   });
 
   it("marks the text as data, and a note cannot break out of its string", () => {

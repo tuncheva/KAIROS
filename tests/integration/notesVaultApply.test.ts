@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { createHarness, describeIntegration, makeUser, type Harness } from "./harness";
 import type { TRPCContext } from "~/server/api/trpc";
 import { agentNotesVaultDrafts, stickyNotes } from "~/server/db/schema";
+import { buildA3Context } from "~/server/llm/context/a3ContextBuilder";
 import { a3NotesVault, noteContentHash } from "~/server/llm/orchestrator/a3NotesVault";
 import { undoNoteApply } from "~/server/llm/undo";
 import { decryptContent } from "~/server/security/encryption";
@@ -253,5 +254,64 @@ describeIntegration("A3 apply writes only over the text it was drafted from", ()
     expect(undone.undone.notesRestored).toBe(0);
     expect(undone.notReversed.join(" ")).toMatch(/locked/);
     await expectStillLocked(id, "9090", "v2");
+  });
+
+  it("never loads a locked note's body or title, whatever the client claims", async () => {
+    const id = await note("Locked diary entry");
+    await h.db.update(stickyNotes).set({ title: "Medical results" }).where(eq(stickyNotes.id, id));
+    await lock(id, "5555");
+    const ciphertext = (await row(id)).content;
+
+    const pack = await buildA3Context({
+      ctx: ctx(),
+      handoffContext: { unlockedNotes: [{ noteId: id, content: "claimed plaintext" }] },
+    });
+
+    const entry = pack.notes.find((n) => n.id === id);
+    expect(entry).toMatchObject({ isLocked: true, title: null });
+    expect(entry?.unlockedContent).toBeUndefined();
+    const serialized = JSON.stringify(pack);
+    expect(serialized).not.toContain("Medical results");
+    expect(serialized).not.toContain(ciphertext);
+    expect(serialized).not.toContain("claimed plaintext");
+  });
+
+  it("refuses to delete a locked note, and no longer takes an unlock claim", async () => {
+    const id = await note("Keep me");
+    await lock(id, "7777");
+
+    const plan = NotesVaultDraftSchema.parse({
+      agentId: "notes_vault",
+      summary: "Delete.",
+      operations: [{ type: "delete", noteId: id, reason: "Asked to", dangerous: true }],
+    });
+    const { planHash: _ignored, ...unhashed } = plan;
+    const planHash = computePlanHash(unhashed);
+    const draftId = `a3_del_${Date.now()}`;
+    await h.db.insert(agentNotesVaultDrafts).values({
+      id: draftId,
+      userId,
+      message: "delete",
+      planJson: JSON.stringify({ ...plan, planHash }),
+      planHash,
+      status: "draft",
+    });
+
+    const api = h.caller(userId).agent;
+    const { confirmationToken } = await api.notesVaultConfirm({ draftId });
+
+    // The client used to unlock a note just by sending some text for it.
+    await expect(
+      api.notesVaultApply({
+        draftId,
+        confirmationToken,
+        handoffContext: { unlockedNotes: [{ noteId: id, content: "anything" }] },
+      } as never),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    const res = await api.notesVaultApply({ draftId, confirmationToken });
+    expect(res.results.deletedNoteIds).toEqual([]);
+    expect(res.results.blockedNoteIds).toEqual([id]);
+    await expectStillLocked(id, "7777", "Keep me");
   });
 });

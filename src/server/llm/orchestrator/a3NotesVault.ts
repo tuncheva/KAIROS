@@ -394,7 +394,6 @@ export const a3NotesVault = {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-    handoffContext?: Record<string, unknown>;
   }): Promise<NotesVaultApplyOutput> {
     const userId = requireUserId(input.ctx);
 
@@ -451,21 +450,6 @@ export const a3NotesVault = {
       JSON.parse(draft.planJson) as unknown,
     );
 
-    // Apply-time guard: only allow locked-note updates/deletes if the plaintext is present in handoffContext.
-    const contextPack = await buildA3Context({
-      ctx: input.ctx,
-      handoffContext: input.handoffContext,
-    });
-    const unlockedIds = new Set(
-      contextPack.notes
-        .filter((n) => n.isLocked && n.unlockedContent)
-        .map((n) => n.id),
-    );
-
-    const lockedIds = new Set(
-      contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
-    );
-
     const createdNoteIds: number[] = [];
     const updatedNoteIds: number[] = [];
     const deletedNoteIds: number[] = [];
@@ -474,11 +458,10 @@ export const a3NotesVault = {
     // The notes this plan may change, as they are now — captured before the loop
     // touches any of them, so an edit can be rolled back. See `beforeImage.ts`.
     //
-    // Locked notes are read here even though their content is otherwise withheld:
-    // the plan can only reach one that the user unlocked for this turn, and a
-    // rollback that skipped locked notes would restore some of a plan and not the
-    // rest without saying so. The image lives on an apply row the owner alone can
-    // read, and is culled with it.
+    // Read fresh, password hash included: whether a note is locked is decided
+    // here, at apply, not by the draft and not by anything the client sends. A
+    // locked note is never changed by this agent, so it never enters the image
+    // either — there is nothing to roll back, and its ciphertext stays put.
     const touchedNoteIds = [
       ...new Set(
         plan.operations
@@ -505,7 +488,9 @@ export const a3NotesVault = {
       : [];
 
     const beforeImage = buildBeforeImage({
-      notes: touchedRows.map(({ id, title, content }) => ({ id, title, content })),
+      notes: touchedRows
+        .filter((n) => !n.passwordHash)
+        .map(({ id, title, content }) => ({ id, title, content })),
     });
     const beforeById = new Map(touchedRows.map((n) => [n.id, n]));
 
@@ -571,20 +556,29 @@ export const a3NotesVault = {
           continue;
         }
 
-        // Require unlocked handoff content for locked note deletes.
-        if (lockedIds.has(op.noteId) && !unlockedIds.has(op.noteId)) {
+        // A locked note is deleted in Notes, behind its password — never on a
+        // claim. This used to pass when the client sent any text for the note
+        // under `handoffContext.unlockedNotes`, password or not.
+        const current = beforeById.get(op.noteId);
+        if (!current || current.passwordHash) {
           blockedNoteIds.push(op.noteId);
           continue;
         }
 
-        await input.ctx.db
+        const removed = await input.ctx.db
           .delete(stickyNotes)
           .where(
             and(
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
+              isNull(stickyNotes.passwordHash),
             ),
-          );
+          )
+          .returning({ id: stickyNotes.id });
+        if (removed.length === 0) {
+          blockedNoteIds.push(op.noteId);
+          continue;
+        }
         deletedNoteIds.push(op.noteId);
       }
     }
