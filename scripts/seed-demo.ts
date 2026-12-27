@@ -5,15 +5,17 @@
  * Everything goes through the real tRPC procedures where one exists, so the data
  * obeys the same rules as data a person would create: memberships carry the
  * role's permission flags, a locked note is encrypted with its PIN, and an event
- * is validated like any other. Only what has no procedure (task comments, a
- * stored AI conversation, the indexed demo document) is inserted directly.
+ * is validated like any other. Only what has no procedure (task comments, the
+ * indexed demo document) is inserted directly.
  *
  * All names and content are invented. Every account's password is
  * {@link DEMO_PASSWORD}; the locked note's PIN is {@link DEMO_NOTE_PIN}.
  *
  * Деси's daily brief and risk radar are switched on, and the radar's detection
  * has run once, so the dashboard shows findings from the first sign-in. Nothing
- * here calls a language model.
+ * here calls a language model, and no AI conversation is stored: a reply
+ * written into the seed would look like the assistant's output without being
+ * it. The assistant screen starts empty until a provider key is configured.
  *
  *   pnpm db:seed            # refuses if the demo accounts already exist
  *   pnpm db:seed --reset    # deletes the demo accounts (and what they own) first
@@ -34,8 +36,6 @@ import { appRouter } from "~/server/api/root";
 import { createCallerFactory, type TRPCContext } from "~/server/api/trpc";
 import { db } from "~/server/db";
 import {
-  aiConversations,
-  aiMessages,
   documentChunks,
   documents,
   events,
@@ -440,25 +440,6 @@ export async function seedDemo(options: SeedOptions = {}): Promise<SeedResult> {
   // --- Document for search -------------------------------------------------
   const chunkCount = await indexDemoDocument({ userId: id.desi, projectId: festival.id });
   log(`  demo document indexed (${chunkCount} passages, keyword search; embeddings follow when a model is configured)`);
-
-  // --- A stored AI conversation, so the assistant screen is not empty ------
-  const conversationId = `demo-${id.desi.slice(0, 8)}`;
-  await db.insert(aiConversations).values({
-    id: conversationId,
-    userId: id.desi,
-    projectId: festival.id,
-    title: "Какво остава за фестивала",
-  });
-  await db.insert(aiMessages).values([
-    { conversationId, role: "user", content: "Кои задачи по фестивала са просрочени?" },
-    {
-      conversationId,
-      role: "assistant",
-      agentId: "workspace_concierge",
-      content:
-        "Просрочена е една задача: „Потвърждение на лекторите“ (срок преди 3 дни, отговорник Деси Петрова, в процес). „Регистрация на отборите по роботика“ е блокирана и срокът ѝ е след 5 дни.",
-    },
-  ]);
 
   // --- Scheduled agents ----------------------------------------------------
   // Деси's morning brief and risk radar, at 7:00 like the defaults. The

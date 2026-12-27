@@ -8,7 +8,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { aiFindings, aiSchedules, projects, tasks, users } from "~/server/db/schema";
+import { aiConversations, aiFindings, aiMessages, aiSchedules, projects, tasks, users } from "~/server/db/schema";
 
 import type { SeedResult } from "../../scripts/seed-demo";
 import { createHarness, describeIntegration, type Harness } from "./harness";
@@ -81,6 +81,22 @@ describeIntegration("demo seed", () => {
     expect(open.map((f) => f.kind)).toContain("blocked_tasks");
     // Both projects finished something within the fortnight.
     expect(open.map((f) => f.kind)).not.toContain("stalled_project");
+  });
+
+  it("stores no AI conversation: nothing a model did not write looks like its reply", async () => {
+    const demo = Object.values(first.userIds);
+    const conversations = await harness.db
+      .select({ id: aiConversations.id })
+      .from(aiConversations)
+      .where(inArray(aiConversations.userId, demo));
+    expect(conversations).toEqual([]);
+
+    const messages = await harness.db
+      .select({ id: aiMessages.id })
+      .from(aiMessages)
+      .innerJoin(aiConversations, eq(aiConversations.id, aiMessages.conversationId))
+      .where(inArray(aiConversations.userId, demo));
+    expect(messages).toEqual([]);
   });
 
   it("dates the completed tasks, which task.create leaves empty", async () => {
