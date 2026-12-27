@@ -29,8 +29,9 @@ import "server-only";
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
+import type { PermissionFlag } from "~/lib/permissions";
 import type { TRPCContext } from "~/server/api/trpc";
-import { assertProjectAccess } from "~/server/api/authz";
+import { assertProjectAccess, assertProjectPermission } from "~/server/api/authz";
 import {
   agentTaskPlannerApplies,
   agentNotesVaultApplies,
@@ -127,11 +128,54 @@ function describeIrreversible(input: {
 }
 
 /**
+ * Re-authorize every project an undo would write to, before it writes anything.
+ *
+ * Undoing a change needs the capability the change itself needed: removing
+ * tasks the plan created reverses a create (`canAssignTasks`, as `task.create`
+ * and the apply require), writing an edit back is an edit (`canEditProjects`,
+ * as `task.update`). The coarse "write" access is not enough on its own — every
+ * organization member has it, including a mentor or guest, and so does someone
+ * demoted since the apply. All or nothing: one project the caller may no longer
+ * change refuses the whole undo, rather than leaving the plan half reverted.
+ */
+async function authorizeTaskUndo(
+  ctx: TRPCContext,
+  rows: ReadonlyArray<{ id: number; projectId: number }>,
+  created: ReadonlySet<number>,
+  edited: ReadonlySet<number>,
+): Promise<void> {
+  const needs = new Map<number, Set<PermissionFlag>>();
+  for (const row of rows) {
+    const flags = needs.get(row.projectId) ?? new Set<PermissionFlag>();
+    if (created.has(row.id)) flags.add("canAssignTasks");
+    if (edited.has(row.id)) flags.add("canEditProjects");
+    needs.set(row.projectId, flags);
+  }
+
+  try {
+    for (const [projectId, flags] of needs) {
+      await assertProjectAccess(ctx, projectId, "write");
+      for (const flag of flags) await assertProjectPermission(ctx, projectId, flag);
+    }
+  } catch (err) {
+    if (err instanceof TRPCError && err.code === "FORBIDDEN") {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message:
+          "You can no longer change tasks in a project this plan touched, so nothing was undone.",
+      });
+    }
+    throw err;
+  }
+}
+
+/**
  * Undo a task-planner apply.
  *
- * Deletes are scoped by project as well as by id, and every project is
- * re-authorized: an apply row is a record of what happened, not a licence to
- * touch those rows again later.
+ * Every row is scoped by project as well as by id, and every project it lives
+ * in is re-authorized — a cross-project plan included, project by project: an
+ * apply row is a record of what happened, not a licence to touch those rows
+ * again later.
  */
 export async function undoTaskApply(
   ctx: TRPCContext,
@@ -164,24 +208,8 @@ export async function undoTaskApply(
     });
   }
 
-  // Cross-project applies (projectId === null) were authorized per-project at apply time.
-  if (applyRow.projectId !== null) {
-    await assertProjectAccess(ctx, applyRow.projectId, "write");
-  }
-
   const results = JSON.parse(applyRow.resultJson) as TaskApplyResults;
-  const created = results.createdTaskIds ?? [];
-
-  let tasksDeleted = 0;
-  if (created.length) {
-    const removed = await ctx.db
-      .delete(tasks)
-      .where(
-        and(inArray(tasks.id, created), applyRow.projectId !== null ? eq(tasks.projectId, applyRow.projectId) : undefined),
-      )
-      .returning({ id: tasks.id });
-    tasksDeleted = removed.length;
-  }
+  const createdIds = new Set(results.createdTaskIds ?? []);
 
   // Put edited rows back.
   //
@@ -195,12 +223,53 @@ export async function undoTaskApply(
   const deletedIds = new Set(results.deletedTaskIds ?? []);
   for (const id of deletedIds) editedIds.delete(id);
 
+  // Where the rows live now. A cross-project apply (`projectId === null`)
+  // records no project of its own, so its projects are read off the rows —
+  // that is what used to be skipped: such an undo was never re-authorized.
+  const touchedIds = [...new Set([...createdIds, ...editedIds])];
+  const rows = touchedIds.length
+    ? await ctx.db
+        .select({ id: tasks.id, projectId: tasks.projectId })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.id, touchedIds),
+            applyRow.projectId !== null ? eq(tasks.projectId, applyRow.projectId) : undefined,
+          ),
+        )
+    : [];
+  await authorizeTaskUndo(ctx, rows, createdIds, editedIds);
+  const authorizedProjects = [...new Set(rows.map((r) => r.projectId))];
+  const inAuthorizedProject = authorizedProjects.length
+    ? inArray(tasks.projectId, authorizedProjects)
+    : undefined;
+
+  let tasksDeleted = 0;
+  const toDelete = rows.filter((r) => createdIds.has(r.id)).map((r) => r.id);
+  if (toDelete.length) {
+    const removed = await ctx.db
+      .delete(tasks)
+      .where(
+        and(
+          inArray(tasks.id, toDelete),
+          inAuthorizedProject,
+          // Only what this user created. The apply records a task it found by
+          // its request id as "created" too; somebody else's task is not
+          // this undo's to remove.
+          eq(tasks.createdById, userId),
+        ),
+      )
+      .returning({ id: tasks.id });
+    tasksDeleted = removed.length;
+  }
+
   const before = parseBeforeImage(applyRow.beforeJson);
   let tasksRestored = 0;
+  const restorable = new Set(rows.filter((r) => editedIds.has(r.id)).map((r) => r.id));
 
   if (before && !before.truncated) {
     for (const snapshot of before.tasks ?? []) {
-      if (!editedIds.has(snapshot.id)) continue;
+      if (!restorable.has(snapshot.id)) continue;
 
       const restored = await ctx.db
         .update(tasks)
@@ -229,7 +298,7 @@ export async function undoTaskApply(
             eq(tasks.id, snapshot.id),
             // Re-scoped, like the delete above. The apply row is a record of what
             // happened, not a licence to write to those ids later.
-            applyRow.projectId !== null ? eq(tasks.projectId, applyRow.projectId) : undefined,
+            inAuthorizedProject,
           ),
         )
         .returning({ id: tasks.id });
