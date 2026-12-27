@@ -127,6 +127,20 @@
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3"
   },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "argon2"
+    ],
+    "ignoredBuiltDependencies": [
+      "@parcel/watcher",
+      "@swc/core",
+      "esbuild",
+      "msgpackr-extract",
+      "sharp",
+      "simple-git-hooks",
+      "unrs-resolver"
+    ]
+  },
   "simple-git-hooks": {
     "pre-push": "pnpm typecheck && pnpm test"
   }
