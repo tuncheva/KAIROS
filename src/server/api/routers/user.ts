@@ -98,9 +98,18 @@ export const userRouter = createTRPCRouter({
         return null;
       }
 
+      // Named columns, not the whole `organizations` row. That row carries the
+      // permanent `accessCode` — a standing key that joins whoever holds it as a
+      // contributor — and the Stripe customer and subscription ids, and this
+      // procedure answers every member, guests included. Nothing on the client
+      // read either; the code is shown once, to the creator, by `create`.
       const memberships = await ctx.db
         .select({
-          organization: organizations,
+          organization: {
+            id: organizations.id,
+            name: organizations.name,
+            image: organizations.image,
+          },
           role: organizationMembers.role,
           joinedAt: organizationMembers.joinedAt,
           // The eight permission columns are the source of truth for
@@ -147,7 +156,6 @@ export const userRouter = createTRPCRouter({
         organizations: memberships.map((m) => ({
           id: m.organization.id,
           name: m.organization.name,
-          accessCode: m.organization.accessCode,
           role: m.role,
           joinedAt: m.joinedAt,
         })),

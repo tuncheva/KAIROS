@@ -93,6 +93,19 @@ function generateAccessCode(): string {
   return code;
 }
 
+/** A fresh access code no other organization holds. */
+async function uniqueAccessCode(db: TRPCContext["db"]): Promise<string> {
+  for (;;) {
+    const accessCode = generateAccessCode();
+    const [existing] = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.accessCode, accessCode))
+      .limit(1);
+    if (!existing) return accessCode;
+  }
+}
+
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** The caller's membership, once it has been established they may invite. */
@@ -763,26 +776,8 @@ export const organizationRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        
-        let accessCode = generateAccessCode();
-        let isUnique = false;
-        
-        
-        while (!isUnique) {
-          const [existing] = await ctx.db
-            .select()
-            .from(organizations)
-            .where(eq(organizations.accessCode, accessCode))
-            .limit(1);
-          
-          if (!existing) {
-            isUnique = true;
-          } else {
-            accessCode = generateAccessCode();
-          }
-        }
+        const accessCode = await uniqueAccessCode(ctx.db);
 
-        
         const [organization] = await ctx.db
           .insert(organizations)
           .values({
@@ -956,6 +951,29 @@ export const organizationRouter = createTRPCRouter({
           message: "Failed to join organization",
         });
       }
+    }),
+
+  /**
+   * Replace the workspace's permanent access code, so the old one stops
+   * working in `join`.
+   *
+   * The code is a standing key: whoever holds it joins as a contributor. Before
+   * this nothing could change it, so a code that had leaked — a screenshot, a
+   * forwarded message, a former member — stayed valid for good. Rotating it is
+   * an invite right, the same one that mints QR codes and invite links.
+   */
+  rotateAccessCode: protectedProcedure
+    .input(z.object({ organizationId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const membership = await requireInviteRights(ctx, input.organizationId);
+      const accessCode = await uniqueAccessCode(ctx.db);
+
+      await ctx.db
+        .update(organizations)
+        .set({ accessCode, updatedAt: new Date() })
+        .where(eq(organizations.id, membership.organizationId));
+
+      return { accessCode };
     }),
 
 
