@@ -3459,7 +3459,7 @@
     "contact": {
       "email": {
         "label": "Email",
-        "body": "madebykairos@gmail.com — for anything, we read every message."
+        "body": "{email} — for anything, we read every message."
       },
       "chat": {
         "label": "In-app chat",

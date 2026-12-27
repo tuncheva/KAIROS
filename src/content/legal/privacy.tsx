@@ -1,6 +1,9 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { LegalSection } from "~/components/marketing/LegalPage";
+import { aiProcessors, currentAiSetup, type AiProcessor, type AiSetup } from "~/content/aiSetup";
+import { currentAuthor } from "~/content/author";
+import { FREE_ENTITLEMENTS } from "~/lib/entitlements";
 
 /**
  * The privacy policy, as prose in the repo rather than in the i18n message files.
@@ -13,8 +16,10 @@ import type { LegalSection } from "~/components/marketing/LegalPage";
  *    only translated string on the page is the "back to home" link.
  *
  * 2. Every claim below is drawn from what the code actually does — the Drizzle
- *    schemas under `src/server/db/schemas`, the providers declared in `src/env.js`,
- *    the export route, the account-deletion flow, the cookies actually set. Where
+ *    schemas under `src/server/db/schemas`, the export route, the account-deletion
+ *    flow, the cookies actually set. What is configuration rather than code — the
+ *    contact address and the model providers — is read from the environment
+ *    (`PrivacyFacts`), so the policy names whatever this deployment uses. Where
  *    behaviour is surprising, the document says so rather than smoothing it over:
  *    the deletion cascade reaching organizations you created, and the export
  *    covering less than a portability request, are both stated plainly.
@@ -23,7 +28,26 @@ import type { LegalSection } from "~/components/marketing/LegalPage";
  * bug, and it is usually not the policy that should change first.
  */
 
-const CONTACT_EMAIL = "madebykairos@gmail.com";
+/**
+ * The facts the policy states that are configuration rather than code: who to
+ * write to, and which model providers this installation sends data to. Each is
+ * read from the environment (see `privacyFactsFromEnv`), so a deployment that
+ * changes provider gets a policy that names the new one instead of a page that
+ * keeps naming the old.
+ */
+export interface PrivacyFacts {
+    /** Where requests go. Null renders a neutral line instead of an address. */
+    contactEmail: string | null;
+    ai: AiSetup;
+    /** How long the Free plan keeps assistant messages; null for indefinitely. */
+    freeHistoryDays: number | null;
+}
+
+/**
+ * Session lifetime: Auth.js's default, because `session.maxAge` is not set in
+ * `~/server/auth/config`. tests/pages/legalPages.test.tsx fails if that changes.
+ */
+export const SESSION_MAX_AGE_DAYS = 30;
 
 function Bullets({ items }: { items: ReactNode[] }) {
     return (
@@ -44,13 +68,110 @@ const settingsLink = (
     </Link>
 );
 
-const mail = (
-    <a href={`mailto:${CONTACT_EMAIL}`} className="k-nav text-fg-primary">
-        {CONTACT_EMAIL}
-    </a>
-);
+const strong = (text: string) => <strong className="font-semibold text-fg-primary">{text}</strong>;
 
-const sections: LegalSection[] = [
+/** "write to <address>", or a neutral stand-in when no address is configured. */
+function writeTo(email: string | null): ReactNode {
+    return email ? (
+        <>
+            write to{" "}
+            <a href={`mailto:${email}`} className="k-nav text-fg-primary">
+                {email}
+            </a>
+        </>
+    ) : (
+        <>write to the person who runs this installation of Kairos</>
+    );
+}
+
+/** "Google (Gemini API)" — the processor as the policy names it. */
+function processorName(p: AiProcessor): ReactNode {
+    return (
+        <>
+            {strong(p.name)}
+            {p.service ? ` (${p.service})` : null}
+        </>
+    );
+}
+
+function joinNodes(nodes: ReactNode[]): ReactNode {
+    return nodes.map((node, i) => (
+        <span key={i}>
+            {i > 0 ? (i === nodes.length - 1 ? " and " : ", ") : null}
+            {node}
+        </span>
+    ));
+}
+
+function termsLink(p: AiProcessor): ReactNode {
+    return p.termsUrl ? (
+        <a href={p.termsUrl} className="k-nav text-fg-primary" rel="noreferrer">
+            {p.name}&apos;s terms for this API
+        </a>
+    ) : (
+        <>{p.name}&apos;s own terms</>
+    );
+}
+
+/** The paragraphs of "AI features" that depend on which provider is configured. */
+function aiProviderParagraphs(facts: PrivacyFacts): ReactNode {
+    const { chat, backup, embeddings, unreadable } = facts.ai;
+
+    if (!chat) {
+        return (
+            <p>
+                {unreadable
+                    ? "The language-model provider of this installation is misconfigured, so the assistant cannot reach one and none of your data is sent to a model provider."
+                    : "This installation has no language-model provider configured, so the AI features are off and none of your data is sent to a model provider."}{" "}
+                If that changes, this section will name the provider that receives it.
+            </p>
+        );
+    }
+
+    return (
+        <>
+            <p>
+                To generate a reply we send the relevant part of your prompt and the surrounding
+                context to {processorName(chat.processor)}, which runs the language models behind
+                these features
+                {backup && backup.processor.host !== chat.processor.host ? (
+                    <>
+                        {" "}
+                        — and, only when it cannot answer, to {processorName(backup.processor)}
+                    </>
+                ) : null}
+                . We send only what the request needs — the conversation in front of you and the
+                records it refers to — never your password hash, your tokens, or content from
+                workspaces you are not a member of. Kairos does not use your content to train models
+                itself; what the provider may do with what it receives is governed by{" "}
+                {termsLink(chat.processor)}
+                {backup && backup.processor.host !== chat.processor.host ? (
+                    <> and {termsLink(backup.processor)}</>
+                ) : null}
+                .
+            </p>
+            <p>
+                We also generate embeddings — numeric representations of your text — so the
+                assistant can find relevant notes, tasks and documents.{" "}
+                {embeddings ? (
+                    <>
+                        The text is sent to {processorName(embeddings.processor)} to compute them, and
+                        they are stored in our own database alongside the content they describe.
+                    </>
+                ) : (
+                    <>
+                        This installation has no embedding model configured, so none are computed and
+                        search falls back to matching words.
+                    </>
+                )}
+            </p>
+        </>
+    );
+}
+
+function buildSections(facts: PrivacyFacts): LegalSection[] {
+    const writeToUs = writeTo(facts.contactEmail);
+    return [
     {
         id: "who-we-are",
         heading: "Who we are",
@@ -64,11 +185,10 @@ const sections: LegalSection[] = [
                 <p>
                     Kairos is built and operated by an individual developer in Bulgaria as an
                     independent project, not by a registered company. That person is the data
-                    controller for everything described here and can be reached at {mail}. Because
+                    controller for everything described here; to reach them, {writeToUs}. Because
                     Kairos is neither a public authority nor an organisation whose core activity is
                     large-scale monitoring or processing of special-category data, no data protection
-                    officer is appointed; requests go to the address above and are answered by the
-                    person who runs the service.
+                    officer is appointed; requests are answered by the person who runs the service.
                 </p>
             </>
         ),
@@ -136,7 +256,7 @@ const sections: LegalSection[] = [
                     address and stops all future ones. To remember that, we keep a keyed hash of your
                     address — a value that recognises it again but cannot be turned back into it —
                     for as long as the objection stands. The person who invited you is not told that
-                    you opted out. To reverse it, write to {mail} from that address.
+                    you opted out. To reverse it, {writeToUs} from that address.
                 </p>
                 <p>
                     When someone types your address into an invitation, they see your name and
@@ -197,21 +317,7 @@ const sections: LegalSection[] = [
                     applied change. That audit trail exists so you can see exactly what an agent did on
                     your behalf, and undo it.
                 </p>
-                <p>
-                    To generate a reply we send the relevant part of your prompt and the surrounding
-                    context to <strong className="font-semibold text-fg-primary">NVIDIA</strong>, whose
-                    hosted inference endpoints run the models behind these features. We send only what
-                    the request needs — the conversation in front of you and the records it refers to —
-                    never your password hash, your tokens, or content from workspaces you are not a
-                    member of. Prompts are sent for inference and to keep the service running, not as
-                    training data; NVIDIA&apos;s own terms for these endpoints govern what it may do
-                    with them, and we do not grant any provider permission to train on your content.
-                </p>
-                <p>
-                    We also generate embeddings — numeric representations of your text — so the
-                    assistant can find relevant notes and tasks. These are stored in our own database
-                    alongside the content they describe.
-                </p>
+                {aiProviderParagraphs(facts)}
                 <p>
                     You can generate API keys and register webhooks to reach Kairos from your own tools.
                     We store those keys hashed, and we log webhook delivery attempts and their responses
@@ -228,8 +334,14 @@ const sections: LegalSection[] = [
                 <p>
                     If you sign in through an identity provider instead of a password, we store the
                     identifiers and tokens that provider returns so we can recognise you next time. We
-                    do not receive your password for that service. Sessions are stored server-side and
-                    end when you sign out or when they expire.
+                    do not receive your password for that service.
+                </p>
+                <p>
+                    Once you are signed in, what keeps you signed in is a signed session token (a JSON
+                    Web Token) in an HTTP-only cookie in your browser. Kairos keeps no list of sessions
+                    on its server: the token itself is the session. It is valid for up to{" "}
+                    {SESSION_MAX_AGE_DAYS} days at a time and is renewed while you use Kairos; signing
+                    out removes it from that browser.
                 </p>
                 <p>
                     Separately, you can connect a calendar so Kairos can show your real schedule
@@ -247,10 +359,10 @@ const sections: LegalSection[] = [
         heading: "Cookies and local storage",
         body: (
             <>
-                <p>Kairos sets three cookies, all of them functional:</p>
+                <p>The cookies Kairos sets are all functional:</p>
                 <Bullets
                     items={[
-                        "A session cookie, which is what keeps you signed in. It ends when the session does.",
+                        "The sign-in cookies of Auth.js, the library Kairos signs you in with: the session token described above, and short-lived ones that protect sign-in against forgery and remember which page to return you to.",
                         <>
                             <code className="font-mono text-[15px]">kairos.accounts</code> — remembers
                             the accounts you switch between on this device, so you can move between
@@ -265,8 +377,11 @@ const sections: LegalSection[] = [
                 />
                 <p>
                     A few display preferences — light or dark theme, accent colour, whether you have
-                    dismissed the intro, where you like the notification panel — are kept in your
-                    browser&apos;s local storage rather than in a cookie. They never leave your device.
+                    seen the intro, where you like the notification panel and the assistant&apos;s
+                    button, how your notes are sorted — are kept in your browser&apos;s local storage
+                    rather than in a cookie, and so are drafts you have not sent or saved yet: chat
+                    messages and new events. They never leave your device until you send or save
+                    them.
                 </p>
                 <p>
                     We do not set advertising cookies, and we do not run third-party analytics or
@@ -325,9 +440,21 @@ const sections: LegalSection[] = [
                             transactional email: address verification, password resets, and the
                             notifications you asked to receive by mail.
                         </>,
+                        ...aiProcessors(facts.ai).map((p) => (
+                            <>
+                                {processorName(p)} — language-model inference
+                                {facts.ai.embeddings?.processor.host === p.host
+                                    ? " and embeddings"
+                                    : ""}{" "}
+                                for the AI features described above.
+                            </>
+                        )),
                         <>
-                            <strong className="font-semibold text-fg-primary">NVIDIA</strong> — hosted
-                            model inference for the AI features described above.
+                            <strong className="font-semibold text-fg-primary">Stripe</strong> —
+                            payments, if you buy a paid plan. You enter your card details on
+                            Stripe&apos;s own checkout page, never in Kairos; we give Stripe your email
+                            address to open the customer record, and keep only Stripe&apos;s customer
+                            and subscription identifiers, your plan and when it renews.
                         </>,
                         <>
                             <strong className="font-semibold text-fg-primary">
@@ -335,6 +462,14 @@ const sections: LegalSection[] = [
                             </strong>{" "}
                             — delivers live updates and presence inside the product. It runs on our
                             infrastructure, not a third party&apos;s.
+                        </>,
+                        <>
+                            <strong className="font-semibold text-fg-primary">
+                                Your browser&apos;s push service
+                            </strong>{" "}
+                            — if you turn on push notifications, they travel through the push
+                            service of the company that makes your browser. We store the address and
+                            keys your browser issues for that, and delete them when you turn push off.
                         </>,
                     ]}
                 />
@@ -362,10 +497,17 @@ const sections: LegalSection[] = [
                     account, and are removed with it.
                 </p>
                 <p>
-                    Assistant conversations are currently kept for as long as your account is open. The
-                    product can age them out on plans with a limited history window — messages older
-                    than the window are deleted and a summary of the thread survives in their place —
-                    but no such limit applies to any account today.
+                    {facts.freeHistoryDays === null ? (
+                        <>Assistant conversations are kept for as long as your account is open.</>
+                    ) : (
+                        <>
+                            On the Free plan, assistant messages older than {facts.freeHistoryDays}{" "}
+                            days are deleted, except those in your most recent conversation. The
+                            conversations themselves stay in your list, with any summary already made
+                            of them. On Pro and Team, assistant conversations are kept for as long as
+                            your account is open.
+                        </>
+                    )}
                 </p>
                 <p>
                     Invitations that were never accepted are deleted, address included, within 30
@@ -378,7 +520,13 @@ const sections: LegalSection[] = [
                 </p>
                 <Bullets
                     items={[
-                        "Your profile, preferences, sessions, sign-in methods, API keys, assistant conversations, connected calendars and uploaded files are deleted.",
+                        "Your profile, preferences, sign-in methods, API keys, assistant conversations and connected calendars are deleted, and you are signed out on the device you closed the account from.",
+                        <>
+                            The records of the files you uploaded are deleted with the account, but the
+                            files themselves are not yet removed from our file storage provider
+                            (UploadThing) automatically, and stay reachable by anyone who has their
+                            link. To have them deleted, {writeToUs} and we will remove them by hand.
+                        </>,
                         <>
                             <strong className="font-semibold text-fg-primary">
                                 Any organization you created is deleted too
@@ -419,9 +567,8 @@ const sections: LegalSection[] = [
                 <p>
                     The built-in export is narrower than a full access or portability request: it covers
                     tasks, notes and events, not your profile, direct messages, organization
-                    memberships, or assistant conversations. So if you want everything, ask. Write to
-                    {" "}
-                    {mail} and we will assemble the rest by hand and send it to you in a structured,
+                    memberships, or assistant conversations. So if you want everything, ask:{" "}
+                    {writeToUs} and we will assemble the rest by hand and send it to you in a structured,
                     machine-readable file. That is free, and it does not depend on what you pay for
                     Kairos.
                 </p>
@@ -467,13 +614,20 @@ const sections: LegalSection[] = [
         body: (
             <p>
                 The database that holds your account and your content is hosted in the European Union.
-                Three of the providers listed above may process data outside the European Economic Area
-                in the course of their service — NVIDIA for model inference, UploadThing for file
-                storage, and Resend for outgoing email. Those transfers rely on the European
-                Commission&apos;s Standard Contractual Clauses as incorporated into each
-                provider&apos;s data processing terms, together with the technical measures described
-                here: encryption in transit throughout, and encryption at rest for credentials and
-                connected-service tokens.
+                Some of the providers listed above may process data outside the European Economic Area
+                in the course of their service —{" "}
+                {joinNodes([
+                    ...aiProcessors(facts.ai)
+                        .filter((p) => p.mayLeaveEea)
+                        .map((p) => <>{p.name} for model inference</>),
+                    <>UploadThing for file storage</>,
+                    <>Resend for outgoing email</>,
+                    <>Stripe for payments</>,
+                ])}
+                . Those transfers rely on the safeguards in each provider&apos;s data processing
+                terms, such as the European Commission&apos;s Standard Contractual Clauses, together
+                with the technical measures described here: encryption in transit throughout, and
+                encryption at rest for credentials and connected-service tokens.
             </p>
         ),
     },
@@ -486,7 +640,7 @@ const sections: LegalSection[] = [
                 to have an account, which is the age at which Bulgarian law lets someone consent to a
                 service like this one on their own. If we learn that an account belongs to someone
                 younger, we delete the account and its content without asking for anything further. If
-                you believe a child has an account here, write to {mail} and we will act on it.
+                you believe a child has an account here, {writeToUs} and we will act on it.
             </p>
         ),
     },
@@ -504,23 +658,37 @@ const sections: LegalSection[] = [
         ),
     },
 ];
+}
 
-export const privacyPolicy = {
-    lastUpdated: "29 September 2026",
-    intro: (
-        <>
-            <p>
-                This page explains what Kairos collects, why, who else touches it, and what you can do
-                about it. It is written as a description of the system rather than as boilerplate: every
-                statement below describes what the product actually does today, including the parts that
-                are awkward to admit.
-            </p>
-            <p>
-                If something here is unclear, or you want data we have not made downloadable, write to
-                {" "}
-                {mail} and a person will answer.
-            </p>
-        </>
-    ),
-    sections,
-};
+/** The facts of this deployment, from its environment. */
+export function privacyFactsFromEnv(): PrivacyFacts {
+    return {
+        contactEmail: currentAuthor().email,
+        ai: currentAiSetup(),
+        freeHistoryDays: FREE_ENTITLEMENTS.historyDays,
+    };
+}
+
+/** The policy for a given set of facts. */
+export function buildPrivacyPolicy(facts: PrivacyFacts) {
+    return {
+        lastUpdated: "27 December 2026",
+        intro: (
+            <>
+                <p>
+                    This page explains what Kairos collects, why, who else touches it, and what you can
+                    do about it. It is written as a description of the system rather than as
+                    boilerplate: every statement below describes what the product actually does today,
+                    including the parts that are awkward to admit.
+                </p>
+                <p>
+                    If something here is unclear, or you want data we have not made downloadable,{" "}
+                    {writeTo(facts.contactEmail)} and a person will answer.
+                </p>
+            </>
+        ),
+        sections: buildSections(facts),
+    };
+}
+
+export const privacyPolicy = buildPrivacyPolicy(privacyFactsFromEnv());

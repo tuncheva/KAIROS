@@ -1847,7 +1847,7 @@
     "contact": {
       "email": {
         "label": "E-Mail",
-        "body": "madebykairos@gmail.com – für alles, wir lesen jede Nachricht."
+        "body": "{email} – für alles, wir lesen jede Nachricht."
       },
       "chat": {
         "label": "Chat in der App",
