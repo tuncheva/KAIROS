@@ -97,6 +97,11 @@ type ChatMsg =
       role: "agent";
       text: string;
       createdAt: Date;
+      /**
+       * The answer is still arriving (`answer_delta`). The turn's `result`
+       * replaces it with the validated message, as it replaces the dots.
+       */
+      streaming?: boolean;
       msgId?: string; // unique ID for tracking edits
       /**
        * Which specialist produced this answer, when A1 handed off.
@@ -352,7 +357,15 @@ function clampText(s: string, max = 20_000): string {
   return s.slice(0, max);
 }
 
-/** Replace the LAST thinking/sub-agent sentinel in messages with a real message. */
+/** A reply still being written: the dots, the sub-agent bar, or streamed text. */
+function isPendingReply(m: ChatMsg | undefined): boolean {
+  return (
+    m?.role === "agent" &&
+    (m.text === THINKING_SENTINEL || m.text === SUBAGENT_SENTINEL || m.streaming === true)
+  );
+}
+
+/** Replace the LAST pending reply (dots, sub-agent bar, streamed text) with a real message. */
 function replaceThinking(
   prev: ChatMsg[],
   msg: Omit<ChatMsg & { role: "agent" }, "role">,
@@ -360,15 +373,34 @@ function replaceThinking(
   const next = [...prev];
   for (let i = next.length - 1; i >= 0; i--) {
     const m = next[i];
-    if (
-      m?.role === "agent" &&
-      (m.text === THINKING_SENTINEL || m.text === SUBAGENT_SENTINEL)
-    ) {
+    if (isPendingReply(m)) {
       next[i] = { role: "agent", ...msg };
       return next;
     }
   }
   return [...next, { role: "agent", ...msg }];
+}
+
+/**
+ * Grow the answer as `answer_delta` frames arrive.
+ *
+ * The deltas are A1's own text, so they replace the dots and extend what has
+ * streamed so far — but never the sub-agent bar: once a specialist has taken
+ * over, the next thing worth showing is its result.
+ */
+function appendAnswerDelta(prev: ChatMsg[], text: string): ChatMsg[] {
+  const last = prev[prev.length - 1];
+  if (last?.role !== "agent") return prev;
+  if (last.streaming) {
+    return [...prev.slice(0, -1), { ...last, text: last.text + text }];
+  }
+  if (last.text === THINKING_SENTINEL) {
+    return [
+      ...prev.slice(0, -1),
+      { role: "agent", text, createdAt: last.createdAt, streaming: true },
+    ];
+  }
+  return prev;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1467,6 +1499,11 @@ export function ProjectIntelligenceChat(props: {
       props.onToolsUsed?.(toolsThisTurn.current);
       pushTrail({ kind: "tool", label: humanizeToolName(name), code: name });
     },
+    // G-1: the answer as it is written. `result` still replaces it with the
+    // validated message; these only stop the wait from being silent.
+    onAnswerDelta: (text) => {
+      setMessages((prev) => appendAnswerDelta(prev, text));
+    },
     onSubAgent: (agent) => {
       setProgressLabel(t("subAgentWorking", { agent: agentLabels.name(agent) }));
       pushTrail({ kind: "handoff", label: tc("trailHandoff"), code: agent });
@@ -1875,10 +1912,7 @@ export function ProjectIntelligenceChat(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.prefill]);
 
-  const isThinking =
-    messages.length > 0 &&
-    (messages[messages.length - 1]?.text === THINKING_SENTINEL ||
-     messages[messages.length - 1]?.text === SUBAGENT_SENTINEL);
+  const isThinking = messages.length > 0 && isPendingReply(messages[messages.length - 1]);
 
   /* fire callback when AI finishes responding (thinking → done) */
   const wasThinkingRef = useRef(false);

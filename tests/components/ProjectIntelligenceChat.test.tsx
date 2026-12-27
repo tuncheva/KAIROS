@@ -195,6 +195,66 @@ describe("ProjectIntelligenceChat", () => {
     expect(await screen.findByText(/Theatre is on track/)).toBeInTheDocument();
   });
 
+  /* ---- Streamed answer (G-1) ---- */
+
+  /**
+   * The server streams the answer as `answer_delta` frames while A1 is still
+   * writing the rest of its object; the widget ignored them, so the user
+   * watched dots for the whole turn and the text landed in one piece.
+   */
+  it("shows the answer as it streams, then the validated result", async () => {
+    const encoder = new TextEncoder();
+    let push!: (event: string, data: unknown) => void;
+    let end!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            push = (event, data) =>
+              controller.enqueue(
+                encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+              );
+            end = () => controller.close();
+          },
+        });
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+        );
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    push("start", { conversationId: "conv_1" });
+    push("answer_delta", { text: "Theatre is " });
+    push("answer_delta", { text: "on track" });
+
+    expect(await screen.findByText("Theatre is on track")).toBeInTheDocument();
+    expect(screen.queryByTestId("thinking-indicator")).not.toBeInTheDocument();
+    // Still the same turn: nothing new can be sent until the result is in.
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "next");
+    expect(screen.getByText("Send")).toBeDisabled();
+
+    push("result", {
+      draftId: "draft_1",
+      conversationId: "conv_1",
+      latencyMs: 10,
+      a1: {
+        intent: { type: "answer" },
+        answer: { summary: "Theatre is on track.", details: ["10 tasks"] },
+      },
+    });
+    end();
+
+    expect(await screen.findByText(/Theatre is on track\./)).toBeInTheDocument();
+    expect(screen.queryByText("Theatre is on track")).not.toBeInTheDocument();
+    expect(screen.getByText("Send")).not.toBeDisabled();
+  });
+
   /* ---- Thinking indicator ---- */
 
   it("shows thinking dots for non-greeting non-task messages", async () => {
