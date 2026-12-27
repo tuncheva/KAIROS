@@ -17,6 +17,7 @@ import { noteHref, projectHref } from "~/lib/routes";
 import { useToast } from "~/components/providers/ToastProvider";
 import { Overlay } from "~/components/ui/Overlay";
 import { useLocale, useTranslations } from "next-intl";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import { useDismissOnOutside, useFocusTrap } from "./useCalendarA11y";
 import {
   ITEM_KINDS,
@@ -774,6 +775,7 @@ function NewItemPanel({
 }) {
   const t = useTranslations("calendar.filters");
   const toast = useToast();
+  const regionLabel = useRegionLabel();
 
   const [kind, setKind] = useState<CalendarKind>("event");
   const [title, setTitle] = useState("");
@@ -1006,7 +1008,7 @@ function NewItemPanel({
             >
               {REGIONS.map((r) => (
                 <option key={r.value} value={r.value}>
-                  {r.label}
+                  {regionLabel(r.value)}
                 </option>
               ))}
             </select>

@@ -54,11 +54,11 @@ import {
   isFeedView,
   isRegion,
   isTopic,
-  regionLabel,
   type FeedSource,
   type FeedView,
   type REGIONS,
 } from "./feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 
 interface ComposerDraft {
   title: string;
@@ -69,6 +69,7 @@ interface ComposerDraft {
 const SEARCH_DEBOUNCE_MS = 300;
 
 export function PublishWorkspace() {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const router = useRouter();
   const params = useSearchParams();

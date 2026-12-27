@@ -27,7 +27,8 @@ import {
 } from "~/components/ui/icons";
 
 import { api } from "~/trpc/react";
-import { eventDateParts, regionLabel } from "./feedData";
+import { eventDateParts } from "./feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import { EventProgressSkeleton } from "./PublishSkeleton";
 import { Stamp } from "./publishUi";
 
@@ -60,6 +61,7 @@ export function EventProgressButton() {
 }
 
 function EventProgressDialog({ onClose }: { onClose: () => void }) {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const locale = useLocale();
   const { data, isLoading } = api.event.getHostStats.useQuery();

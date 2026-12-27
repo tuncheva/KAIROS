@@ -4115,5 +4115,17 @@
   },
   "a11y": {
     "skipToContent": "Skip to content"
+  },
+  "regions": {
+    "sofia": "Sofia",
+    "plovdiv": "Plovdiv",
+    "varna": "Varna",
+    "burgas": "Burgas",
+    "ruse": "Ruse",
+    "stara_zagora": "Stara Zagora",
+    "pleven": "Pleven",
+    "sliven": "Sliven",
+    "dobrich": "Dobrich",
+    "shumen": "Shumen"
   }
 }

@@ -18,7 +18,8 @@ import { UserPlus } from "~/components/ui/icons";
 import { api } from "~/trpc/react";
 import { ProfileLink } from "~/components/profile/ProfileLink";
 import { useSkeletonHold } from "~/hooks/useSkeletonHold";
-import { eventDateParts, regionLabel } from "./feedData";
+import { eventDateParts } from "./feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import { AsideListSkeleton } from "./PublishSkeleton";
 import { PersonAvatar, Stamp, TitledPanel } from "./publishUi";
 
@@ -167,6 +168,7 @@ function WhoToFollow() {
 
 /** The next few things you said yes to — host or guest. */
 function Agenda() {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const locale = useLocale();
   const { data: summary, isLoading } = api.event.getMySummary.useQuery();

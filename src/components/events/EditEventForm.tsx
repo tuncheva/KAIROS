@@ -8,6 +8,7 @@ import Image from 'next/image';
 import { X, ImagePlus, MapPin, Calendar, Clock, ChevronDown } from "~/components/ui/icons.server";
 import { useToast } from "~/components/providers/ToastProvider";
 import { useTranslations } from "next-intl";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import {
   EventDetailFields,
   EMPTY_DETAILS,
@@ -65,6 +66,7 @@ export const EditEventForm: React.FC<EditEventFormProps> = ({ event, onSuccess, 
   const utils = api.useUtils();
   const toast = useToast();
   const t = useTranslations("publish");
+  const regionLabel = useRegionLabel();
   const tAuth = useTranslations("auth");
 
   // Parse event date into date and time strings
@@ -279,7 +281,7 @@ export const EditEventForm: React.FC<EditEventFormProps> = ({ event, onSuccess, 
               >
                 {REGIONS.map((r) => (
                   <option key={r.value} value={r.value} className="bg-bg-elevated text-fg-primary">
-                    {r.label}
+                    {regionLabel(r.value)}
                   </option>
                 ))}
               </select>
