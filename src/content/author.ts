@@ -62,3 +62,22 @@ export function currentAuthor(): AuthorInfo {
     NEXT_PUBLIC_AUTHOR_SUPERVISOR: process.env.NEXT_PUBLIC_AUTHOR_SUPERVISOR,
   });
 }
+
+/**
+ * The public repository of the source code, from NEXT_PUBLIC_AUTHOR_REPOSITORY.
+ * Only an https URL is shown: anything else is a configuration mistake, and a
+ * link to it would be one too.
+ */
+export function repositoryUrlFrom(raw: string | undefined): string | null {
+  const value = clean(raw);
+  if (!value) return null;
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function currentRepositoryUrl(): string | null {
+  return repositoryUrlFrom(process.env.NEXT_PUBLIC_AUTHOR_REPOSITORY);
+}
