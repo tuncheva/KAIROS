@@ -28,6 +28,7 @@ import { extractTextFromPdf } from "~/server/llm/pdf/pdfExtractor";
 
 import { MAX_CHUNKS, chunkDocument, type SourcePage } from "./chunker";
 import { embedDocumentChunks } from "./embedChunks";
+import { fetchableUrl } from "./storage";
 
 const log = createLogger("llm.documents");
 
@@ -68,8 +69,22 @@ export function isSupportedDocumentType(mimeType: string): boolean {
   return mimeType === "application/pdf" || mimeType.startsWith("text/");
 }
 
-async function fetchBytes(url: string): Promise<Buffer> {
-  const response = await fetch(url);
+/** How long the storage provider gets to hand over a file. */
+const FETCH_TIMEOUT_MS = 30_000;
+
+async function fetchBytes(storageKey: string): Promise<Buffer> {
+  // Only UploadThing's hosts, and no redirects: a redirect could lead anywhere
+  // the allowlist was meant to keep this server from reaching.
+  const url = fetchableUrl(storageKey);
+  if (!url) {
+    throw new Error(
+      "This file is not stored with the upload provider, so it cannot be read again.",
+    );
+  }
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Storage returned ${String(response.status)}`);
   }
@@ -79,14 +94,28 @@ async function fetchBytes(url: string): Promise<Buffer> {
     throw new Error("File is too large to index");
   }
 
-  const buffer = Buffer.from(await response.arrayBuffer());
-  // Checked again after the fact: `content-length` is a claim, not a guarantee,
-  // and a chunked response carries no length at all.
-  if (buffer.length > MAX_DOCUMENT_BYTES) {
-    throw new Error("File is too large to index");
+  // Read with the cap applied as the bytes arrive: `content-length` is a
+  // claim, a chunked response carries none, and buffering the whole body
+  // first would hold however much the other end chose to send.
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_DOCUMENT_BYTES) {
+        throw new Error("File is too large to index");
+      }
+      parts.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
 
-  return buffer;
+  return Buffer.concat(parts);
 }
 
 async function pagesFrom(input: {
