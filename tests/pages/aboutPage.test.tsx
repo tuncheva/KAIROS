@@ -222,6 +222,10 @@ describe("About page", () => {
     expect(text).toContain(`${scheduled} scheduled`);
     const { UNDO_WINDOW_MS } = await import("~/server/llm/undo");
     expect(text).toContain(`undone for ${UNDO_WINDOW_MS / 60_000} minutes`);
+    // Undo is an entitlement of the paid plans only.
+    const { FREE_ENTITLEMENTS } = await import("~/lib/entitlements");
+    expect(FREE_ENTITLEMENTS.undoApply).toBe(false);
+    expect(text).toContain("On the Pro and Team plans");
   });
 
   it("writes no personal data of the author into the sources", () => {

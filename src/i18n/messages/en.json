@@ -3876,7 +3876,7 @@
     "repositoryLabel": "Source code",
     "authorUnset": "This installation does not name its author.",
     "aiHeading": "How the AI works",
-    "aiBody": "{conversational} conversational agents and {scheduled} scheduled ones share the work. The first one reads the workspace, answers, and hands anything that has to change to the specialist for tasks, notes, events, the organisation or projects. A specialist writes a draft, and nothing is applied until a person confirms it — unless they have chosen to let small task and note changes apply on their own. Applied task and note changes can be undone for {undoMinutes} minutes. The scheduled agents prepare the daily brief, watch for risks, write the weekly retrospective and prepare meetings.",
+    "aiBody": "{conversational} conversational agents and {scheduled} scheduled ones share the work. The first one reads the workspace, answers, and hands anything that has to change to the specialist for tasks, notes, events, the organisation or projects. A specialist writes a draft, and nothing is applied until a person confirms it — unless they have chosen to let small task and note changes apply on their own. On the Pro and Team plans, applied task and note changes can be undone for {undoMinutes} minutes. The scheduled agents prepare the daily brief, watch for risks, write the weekly retrospective and prepare meetings.",
     "evaluationBody": "The multi-agent system is compared with a single agent that has every tool. The tables and charts of that comparison have a page of their own:",
     "evaluationLink": "evaluation results",
     "modelsHeading": "Language models",
