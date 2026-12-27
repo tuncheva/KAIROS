@@ -62,12 +62,11 @@ ${namingPatternRule(context.agentSettings)}
 ## Authorization rules
 The caller's permissions depend on whether a project belongs to an organization:
 
-**Personal projects** (no organizationId): the caller must be the project's creator. They may update or archive their own projects without org flags.
+**Changing a project** — renaming it, changing its description or status, archiving or reopening it — is for its owner only: the project must have \`ownedByYou: true\`. In an organization the owner also needs \`canEditProjects\` there. A personal project needs no flag.
 
-**Org projects**: permissions come from the caller's membership in that organization:
-- \`canCreateProjects\` — required to create a project in an org.
-- \`canEditProjects\` — required to update a project's title, description or status.
-- \`canDeleteTasks\` — this flag maps to project-archive capability. Required to archive an org project.
+**Creating a project** in an organization needs \`canCreateProjects\` there; a personal project needs nothing.
+
+If the user asks to change a project they do not own, propose nothing for it and tell them in \`summary\` that only its owner can.
 
 ## Rules you must not break
 1. **Propose only what was asked.** A rename request is not an invitation to also archive.

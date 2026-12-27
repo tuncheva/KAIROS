@@ -175,26 +175,16 @@ export const a6ProjectManager = {
     // Get visible projects map for ownership checks
     const visibleProjectMap = new Map(contextPack.projects.map((p) => [p.id, p]));
 
-    const canUpdateProject = (projectId: number): boolean => {
+    // The apply's rule (see `changeRefusal` there), checked early so the user
+    // is not shown a change that would only be refused: renaming, re-describing,
+    // archiving and reopening are all for the project's owner, and in an
+    // organization only with `canEditProjects`.
+    const canChangeProject = (projectId: number): boolean => {
       const project = visibleProjectMap.get(projectId);
-      if (!project) return false;
-      if (project.organizationId === null) {
-        // Personal project — only the creator may update
-        return project.status !== "archived";
-      }
+      if (!project?.ownedByYou) return false;
+      if (project.organizationId === null) return true;
       const membership = orgMembershipMap.get(project.organizationId);
       return membership?.canEditProjects ?? false;
-    };
-
-    const canArchiveProject = (projectId: number): boolean => {
-      const project = visibleProjectMap.get(projectId);
-      if (!project) return false;
-      if (project.organizationId === null) {
-        // Personal project — creator can archive
-        return true;
-      }
-      const membership = orgMembershipMap.get(project.organizationId);
-      return membership?.canDeleteTasks ?? false;
     };
 
     const canCreateInOrg = (organizationId: number | undefined): boolean => {
@@ -207,10 +197,10 @@ export const a6ProjectManager = {
       ...raw,
       creates: raw.creates.filter((op) => canCreateInOrg(op.organizationId)),
       updates: raw.updates.filter(
-        (op) => visibleProjectIds.has(op.projectId) && canUpdateProject(op.projectId),
+        (op) => visibleProjectIds.has(op.projectId) && canChangeProject(op.projectId),
       ),
       archives: raw.archives.filter(
-        (op) => visibleProjectIds.has(op.projectId) && canArchiveProject(op.projectId),
+        (op) => visibleProjectIds.has(op.projectId) && canChangeProject(op.projectId),
       ),
     };
 
@@ -408,6 +398,32 @@ export const a6ProjectManager = {
       return membershipCache.get(orgId) ?? null;
     };
 
+    /**
+     * Why the caller may not rename, re-describe, archive or reopen a project,
+     * or `null` when they may.
+     *
+     * The rule `project.archiveProject` and `project.reopenProject` apply: only
+     * the project's owner, and in an organization only while they still hold
+     * `canEditProjects` there. No router renames a project, so a rename follows
+     * the same rule rather than a looser one — this agent is the only way to
+     * do it, and it must not be the way to change somebody else's project.
+     */
+    const changeRefusal = async (project: {
+      createdById: string;
+      organizationId: number | null;
+    }): Promise<string | null> => {
+      if (project.createdById !== userId) {
+        return "only the project's owner can rename, archive or reopen it.";
+      }
+      if (project.organizationId !== null) {
+        const membership = await getOrgMembership(project.organizationId);
+        if (!membership?.canEditProjects) {
+          return "you don't have permission to edit projects in that organization.";
+        }
+      }
+      return null;
+    };
+
     // Scope as it is now, read with the throwing loader: if it cannot be read,
     // nothing is changed. Creates are not limited by it.
     const projectScope = (await loadAgentConfigSource(input.ctx, userId)).settings[
@@ -484,18 +500,9 @@ export const a6ProjectManager = {
         continue;
       }
 
-      if (project.organizationId !== null) {
-        const membership = await getOrgMembership(project.organizationId);
-        if (!membership?.canEditProjects) {
-          results.refused.push(
-            `"${op.projectTitle}": you don't have permission to edit projects in that organization.`,
-          );
-          continue;
-        }
-      } else if (project.createdById !== userId) {
-        results.refused.push(
-          `"${op.projectTitle}": you can only edit your own personal projects.`,
-        );
+      const denied = await changeRefusal(project);
+      if (denied) {
+        results.refused.push(`"${op.projectTitle}": ${denied}`);
         continue;
       }
 
@@ -552,18 +559,11 @@ export const a6ProjectManager = {
         continue;
       }
 
-      if (project.organizationId !== null) {
-        const membership = await getOrgMembership(project.organizationId);
-        if (!membership?.canDeleteTasks) {
-          results.refused.push(
-            `"${op.projectTitle}": you don't have permission to archive projects in that organization.`,
-          );
-          continue;
-        }
-      } else if (project.createdById !== userId) {
-        results.refused.push(
-          `"${op.projectTitle}": you can only archive your own personal projects.`,
-        );
+      // The same rule as an update: archiving through `archives` and through
+      // a status patch used to ask for different flags.
+      const denied = await changeRefusal(project);
+      if (denied) {
+        results.refused.push(`"${op.projectTitle}": ${denied}`);
         continue;
       }
 
