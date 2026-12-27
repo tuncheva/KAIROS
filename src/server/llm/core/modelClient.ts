@@ -42,6 +42,7 @@ import { env } from "~/env";
 import { createLogger } from "~/server/logger";
 import { currentUserReasoningEffort } from "./effortScope";
 import { resolveLlmConfig, type ResolvedLlmLane } from "./providers";
+import { recordModelCall } from "./usageMeter";
 
 const log = createLogger("llm");
 
@@ -1182,6 +1183,17 @@ function postCompletion(
   });
 }
 
+/** Report a finished call to the turn's usage meter, if one is running. */
+function meter(model: string, usage: ChatUsage | undefined, purpose: string | undefined): void {
+  recordModelCall({
+    model,
+    promptTokens: usage?.promptTokens ?? 0,
+    completionTokens: usage?.completionTokens ?? 0,
+    cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
+    purpose: purpose ?? "unspecified",
+  });
+}
+
 /** Read a plain JSON completion: a gateway that ignored `stream: true`. */
 async function readJsonCompletion(
   res: Response,
@@ -1207,6 +1219,7 @@ async function readJsonCompletion(
     completionTokens: usage?.completionTokens,
     cachedPromptTokens: usage?.cachedPromptTokens,
   });
+  meter(data.model ?? model, usage, purpose);
 
   return {
     content: choice.message.content ?? "",
@@ -1622,6 +1635,7 @@ async function* readStream(
     completionTokens: usage?.completionTokens,
     cachedPromptTokens: usage?.cachedPromptTokens,
   });
+  meter(servedModel, usage, purpose);
 
   yield {
     type: "done",

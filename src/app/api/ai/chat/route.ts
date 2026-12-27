@@ -48,6 +48,7 @@ import {
   isUserReasoningEffort,
   withUserReasoningEffort,
 } from "~/server/llm/core/effortScope";
+import { withUsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
 import type { TargetAgent } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 import {
   appendMessage,
@@ -203,7 +204,7 @@ export async function POST(request: Request) {
    * message to store — the user's own message is stored either way, so a thread
    * that hit an error still reads back as something that was asked.
    */
-  let turn: { result: AgentTurnResult; latencyMs: number } | null = null;
+  let turn: { result: AgentTurnResult; latencyMs: number; usage: TurnUsage } | null = null;
 
   // Registered before the stream runs, executed after it finishes. None of this
   // is anything the user can see, and `ensureTitle` and `maybeSummarize` are
@@ -239,6 +240,14 @@ export async function POST(request: Request) {
           agentId: pinnedAgent ?? "workspace_concierge",
           draftId: turn.result.plans[0]?.draftId ?? null,
           latencyMs: turn.latencyMs,
+          // The model that served the turn's first call, and the tokens of
+          // every call in it. Null rather than 0 when nothing was metered —
+          // a turn answered without a model call (a refusal) cost nothing,
+          // and 0 would read as a measurement.
+          model: turn.usage.model,
+          promptTokens: turn.usage.calls.length > 0 ? turn.usage.promptTokens : null,
+          completionTokens:
+            turn.usage.calls.length > 0 ? turn.usage.completionTokens : null,
         });
       } catch (err) {
         log.error("failed to persist assistant message", { err });
@@ -275,24 +284,29 @@ export async function POST(request: Request) {
       try {
         send("start", { conversationId });
 
-        const result = await withUserReasoningEffort(effort, () =>
-          runAgentTurn({
-            ctx,
-            message,
-            scope: projectId ? { projectId } : undefined,
-            conversationHistory: history,
-            conversationSummary: summary,
-            pageContext,
-            priorTaskDraftId,
-            pinnedAgent,
-            signal: request.signal,
-            onToolCall: (name) => send("tool_call", { name }),
-            onSubAgent: (agent) => send("sub_agent", { agent }),
-            // G-1: the answer arrives as text while the rest of the object is
-            // still being generated. The `result` event still carries the whole
-            // validated object — this is the same bytes, seen earlier.
-            onAnswerDelta: (text) => send("answer_delta", { text }),
-          }),
+        // Every model call the turn makes — A1, its tool iterations, any
+        // sub-agent, any JSON repair — reports to this meter, so the stored
+        // row can say who answered and what it cost.
+        const { result, usage } = await withUsageMeter(() =>
+          withUserReasoningEffort(effort, () =>
+            runAgentTurn({
+              ctx,
+              message,
+              scope: projectId ? { projectId } : undefined,
+              conversationHistory: history,
+              conversationSummary: summary,
+              pageContext,
+              priorTaskDraftId,
+              pinnedAgent,
+              signal: request.signal,
+              onToolCall: (name) => send("tool_call", { name }),
+              onSubAgent: (agent) => send("sub_agent", { agent }),
+              // G-1: the answer arrives as text while the rest of the object
+              // is still being generated. The `result` event still carries the
+              // whole validated object — this is the same bytes, seen earlier.
+              onAnswerDelta: (text) => send("answer_delta", { text }),
+            }),
+          ),
         );
 
         const latencyMs = Date.now() - startedAt;
@@ -300,7 +314,7 @@ export async function POST(request: Request) {
         // abort with its fallback reply, and that would sit in the history as
         // "temporarily unavailable" — an answer the user never saw, to a
         // question that was not the problem.
-        if (!request.signal.aborted) turn = { result, latencyMs };
+        if (!request.signal.aborted) turn = { result, latencyMs, usage };
         send("result", { ...result, conversationId, latencyMs });
       } catch (err) {
         if (request.signal.aborted) {

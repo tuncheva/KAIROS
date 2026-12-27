@@ -100,6 +100,17 @@ beforeEach(() => {
 });
 
 describe("runToolLoop", () => {
+  it("reports the model that served the answer, not the configured one", async () => {
+    chatCompletion
+      .mockResolvedValueOnce(toolTurn("listTasks", { projectId: 7 }))
+      .mockResolvedValueOnce({ ...answerTurn("1 task"), model: "backup-model" });
+
+    const result = await run();
+
+    expect(result.model).toBe("backup-model");
+    expect(result.usage).toMatchObject({ promptTokens: 20, completionTokens: 10 });
+  });
+
   it("answers directly when the model asks for no tools", async () => {
     chatCompletion.mockResolvedValueOnce(answerTurn("42 tasks"));
 

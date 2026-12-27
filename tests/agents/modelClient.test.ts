@@ -495,6 +495,61 @@ describe("modelClient — Gemini thought signatures", () => {
 });
 
 /**
+ * The assistant row has columns for the model and the tokens, and nothing
+ * filled them: each call's usage stopped here. Every finished call now reports
+ * to the turn's meter, with the model the provider says served it.
+ */
+describe("modelClient — the turn's usage meter", () => {
+  it("records every call of a turn with the model that served it", async () => {
+    const { withUsageMeter } = await import("~/server/llm/core/usageMeter");
+    fetchMock
+      .mockResolvedValueOnce(
+        completion(
+          { role: "assistant", content: "first" },
+          {
+            model: "served-by-backup",
+            usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          `data: ${JSON.stringify({ model: "primary-model-002", choices: [{ delta: { content: "second" } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 5, total_tokens: 55, prompt_cache_hit_tokens: 40 } })}\n\n`,
+          "data: [DONE]\n\n",
+        ]),
+      );
+
+    const { usage } = await withUsageMeter(async () => {
+      await chatCompletion({ messages: USER, purpose: "a1#1" });
+      await chatCompletion({ messages: USER, purpose: "a1#2" });
+    });
+
+    expect(usage).toMatchObject({
+      model: "served-by-backup",
+      promptTokens: 150,
+      completionTokens: 25,
+      cachedPromptTokens: 40,
+    });
+    expect(usage.calls.map((c) => [c.model, c.purpose])).toEqual([
+      ["served-by-backup", "a1#1"],
+      ["primary-model-002", "a1#2"],
+    ]);
+  });
+
+  it("records nothing outside a meter", async () => {
+    const { withUsageMeter } = await import("~/server/llm/core/usageMeter");
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: USER });
+    const { usage } = await withUsageMeter(async () => undefined);
+
+    expect(usage.calls).toEqual([]);
+    expect(usage.model).toBeNull();
+  });
+});
+
+/**
  * Next aborts `request.signal` with a `ResponseAborted` when the client goes
  * away — not an `AbortError`. Classified by name, a closed tab looked like a
  * failing model: the chain moved on to the fallback, logged "every LLM

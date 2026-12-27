@@ -111,6 +111,47 @@ afterEach(() => {
 });
 
 describe("POST /api/ai/chat", () => {
+  /**
+   * The assistant row's model and token columns were never filled: the
+   * dashboard summed zeros and grouped every turn under "unrecorded".
+   */
+  it("stores who served the turn and what every call in it cost", async () => {
+    const { recordModelCall } = await import("~/server/llm/core/usageMeter");
+    runAgentTurn.mockImplementation(async () => {
+      // A1's routing call, its answer, then a sub-agent on the fast model.
+      recordModelCall({ model: "gemini-3.5-flash-lite", promptTokens: 900, completionTokens: 40, cachedPromptTokens: 0, purpose: "a1#1" });
+      recordModelCall({ model: "gemini-3.5-flash-lite", promptTokens: 1200, completionTokens: 150, cachedPromptTokens: 800, purpose: "a1#2" });
+      recordModelCall({ model: "gemini-3.1-flash-lite", promptTokens: 700, completionTokens: 300, cachedPromptTokens: 0, purpose: "a2" });
+      return turnResult("Готово.");
+    });
+
+    const res = await POST(chatRequest({ message: "Планирай седмицата" }));
+    await res.text();
+    await runAfter();
+
+    const assistant = appendMessage.mock.calls
+      .map((c) => (c as unknown[])[1] as Record<string, unknown>)
+      .find((m) => m.role === "assistant");
+    expect(assistant).toMatchObject({
+      model: "gemini-3.5-flash-lite",
+      promptTokens: 2800,
+      completionTokens: 490,
+    });
+  });
+
+  it("stores no token counts for a turn that made no model call", async () => {
+    runAgentTurn.mockResolvedValue(turnResult("Не мога да помогна с това."));
+
+    const res = await POST(chatRequest({ message: "?" }));
+    await res.text();
+    await runAfter();
+
+    const assistant = appendMessage.mock.calls
+      .map((c) => (c as unknown[])[1] as Record<string, unknown>)
+      .find((m) => m.role === "assistant");
+    expect(assistant).toMatchObject({ model: null, promptTokens: null, completionTokens: null });
+  });
+
   it("streams the turn and stores both sides of it", async () => {
     runAgentTurn.mockResolvedValue(turnResult("Две задачи."));
 

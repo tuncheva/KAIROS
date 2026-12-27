@@ -136,6 +136,12 @@ export interface ToolLoopResult {
   iterations: number;
   toolCallsMade: Array<{ name: string; ok: boolean; durationMs: number }>;
   usage: ChatUsage;
+  /**
+   * The model the provider says served the last call — the one that wrote the
+   * answer. Not necessarily the configured one: a failover or the backup lane
+   * may have answered.
+   */
+  model?: string;
   /** True when the loop stopped on its iteration cap rather than a real answer. */
   exhausted: boolean;
 }
@@ -317,6 +323,7 @@ export async function runToolLoop(
     completionTokens: 0,
     totalTokens: 0,
   };
+  let servedBy: string | undefined;
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     const outOfTime = Date.now() > deadline;
@@ -341,6 +348,7 @@ export async function runToolLoop(
       : await chatCompletion(request);
 
     usage = addUsage(usage, response.usage);
+    servedBy = response.model;
     // The first call is paid for by the caller's `consumeRateLimit`; each extra
     // hop is a further billed completion and is recorded as one.
     if (iteration > 1) await recordExtraAiCall(opts.userId);
@@ -355,6 +363,7 @@ export async function runToolLoop(
         iterations: iteration,
         toolCallsMade,
         usage,
+        model: servedBy,
         exhausted: false,
       };
     }
@@ -411,6 +420,7 @@ export async function runToolLoop(
     iterations: maxIterations,
     toolCallsMade,
     usage,
+    model: servedBy,
     exhausted: true,
   };
 }
