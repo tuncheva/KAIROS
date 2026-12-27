@@ -946,6 +946,19 @@ export function ProjectIntelligenceChat(props: {
   });
 
   /**
+   * Whether the server can run the AI at all.
+   *
+   * Without a key the chat used to look ready and answer the first message
+   * with "temporarily unavailable" — an outage that would never end. Only a
+   * definite "no" changes anything: while this loads, or if it fails, the
+   * chat works as before, and the route refuses with AI_NOT_CONFIGURED.
+   */
+  const aiStatusQuery = api.integration.aiStatus.useQuery(undefined, {
+    staleTime: 5 * 60_000,
+  });
+  const aiNotConfigured = aiStatusQuery.data?.llmConfigured === false;
+
+  /**
    * The agent roster, for the byline.
    *
    * Static content both designed surfaces have already fetched — the page for
@@ -1605,6 +1618,7 @@ export function ProjectIntelligenceChat(props: {
     },
     onError: (message, isRateLimit, code) => {
       setProgressLabel(null);
+      if (code === "AI_NOT_CONFIGURED") void aiStatusQuery.refetch();
       const shown = isRateLimit ? t("dailyLimitReached") : t(aiErrorKey(code));
       pushTrail({ kind: "error", label: tc("trailFailed"), detail: shown });
       props.onBusyChange?.(false);
@@ -1879,7 +1893,7 @@ export function ProjectIntelligenceChat(props: {
   const handleSend = useCallback(
     (text: string) => {
       const msg = text.trim();
-      if (!msg) return;
+      if (!msg || aiNotConfigured) return;
 
       // See `hydratedRef`: from here on the screen is this thread.
       hydratedRef.current = true;
@@ -1920,7 +1934,7 @@ export function ProjectIntelligenceChat(props: {
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, pinnedAgentId, effort, props.pageContext, pushTrail, sendTurn, tc],
+    [projectId, pinnedAgentId, effort, props.pageContext, pushTrail, sendTurn, tc, aiNotConfigured],
   );
 
   /**
@@ -2205,6 +2219,7 @@ export function ProjectIntelligenceChat(props: {
                   <button
                     key={q}
                     type="button"
+                    disabled={aiNotConfigured}
                     onClick={() => handleSend(q)}
                     className={`flex items-center justify-between gap-2.5 border-b border-border-medium/50 px-0.5 py-3 text-left text-[13px] text-fg-secondary transition-colors hover:text-fg-primary ${
                       qi === 0 ? "border-t" : ""
@@ -2246,6 +2261,7 @@ export function ProjectIntelligenceChat(props: {
                   <button
                     key={q}
                     type="button"
+                    disabled={aiNotConfigured}
                     onClick={() => handleSend(q)}
                     className="text-[11px] px-3 py-1.5 rounded-sm border transition-all hover:scale-[1.03]"
                     style={{
@@ -3647,6 +3663,16 @@ export function ProjectIntelligenceChat(props: {
           handleSend(draft);
         }}
       >
+        {aiNotConfigured && (
+          // Not an error bubble: nothing failed, and retrying will not help.
+          <div
+            role="status"
+            className="mx-3 mt-3 rounded-md border border-border-medium bg-bg-secondary px-3 py-2 text-[12.5px] leading-relaxed"
+          >
+            <p className="font-medium text-fg-primary">{t("errors.notConfigured")}</p>
+            <p className="mt-0.5 text-fg-tertiary">{t("errors.notConfiguredHint")}</p>
+          </div>
+        )}
         {isPanel ? (
           /*
            * The console composer.
@@ -3686,6 +3712,7 @@ export function ProjectIntelligenceChat(props: {
                   }
                 }}
                 placeholder={t("placeholder")}
+                disabled={aiNotConfigured}
                 className="kairos-field-bare max-h-40 min-h-[24px] w-full resize-none bg-transparent text-[14.5px] leading-relaxed text-fg-primary placeholder:text-fg-tertiary focus:outline-none"
               />
 
@@ -3716,7 +3743,7 @@ export function ProjectIntelligenceChat(props: {
                               : "rgb(var(--bg-tertiary))",
                         }
                   }
-                  disabled={isThinking || !draft.trim()}
+                  disabled={isThinking || !draft.trim() || aiNotConfigured}
                 >
                   <ArrowUp size={15} />
                 </button>
@@ -3740,6 +3767,7 @@ export function ProjectIntelligenceChat(props: {
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={t("placeholder")}
+              disabled={aiNotConfigured}
               className="kairos-field-bare min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-fg-primary placeholder:text-fg-tertiary focus:outline-none focus-visible:outline-none"
             />
             <button
@@ -3751,7 +3779,7 @@ export function ProjectIntelligenceChat(props: {
                     ? "rgb(var(--accent-primary))"
                     : "rgb(var(--bg-tertiary))",
               }}
-              disabled={isThinking || !draft.trim()}
+              disabled={isThinking || !draft.trim() || aiNotConfigured}
             >
               {t("send")}
             </button>

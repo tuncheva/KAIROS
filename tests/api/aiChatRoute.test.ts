@@ -382,3 +382,32 @@ describe("POST /api/ai/chat — what a failure tells the user", () => {
     expect(await res.json()).toMatchObject({ code: "MESSAGE_TOO_LONG" });
   });
 });
+
+/**
+ * No key on the server. The turn used to run anyway: A1 caught the
+ * configuration error, answered "temporarily unavailable, try again in a few
+ * minutes" — advice that can never work — and the attempt cost a message.
+ */
+describe("POST /api/ai/chat — no model configured", () => {
+  it("says the assistant is not set up, before anything is charged", async () => {
+    const { env } = await import("~/env");
+    const settings = env as unknown as Record<string, unknown>;
+    const key = settings.LLM_API_KEY;
+    settings.LLM_API_KEY = "";
+    auth.mockResolvedValue({ user: { id: "user-no-key" }, expires: "2099-01-01T00:00:00.000Z" });
+
+    try {
+      const res = await POST(chatRequest({ message: "Здравей" }));
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: "AI_NOT_CONFIGURED" });
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(appendMessage).not.toHaveBeenCalled();
+      // Nothing counted against the day (as in the budget test above, the
+      // check reports what was left before its own hit).
+      expect((await checkRateLimit("user-no-key", 50)).remaining).toBe(50);
+    } finally {
+      settings.LLM_API_KEY = key;
+    }
+  });
+});

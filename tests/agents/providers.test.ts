@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { resolveLlmConfig } from "~/server/llm/core/providers";
+import { isPlaceholderKey, resolveLlmConfig } from "~/server/llm/core/providers";
 
 /**
  * The resolver is what makes one `.env` serve two machines, so the cases that
@@ -169,5 +171,75 @@ describe("resolveLlmConfig — backup provider", () => {
     expect(() => resolveLlmConfig({ LLM_BACKUP_PROVIDER: "openai" })).toThrow(
       /LLM_BACKUP_PROVIDER="openai" is not a known provider/,
     );
+  });
+});
+
+/**
+ * A copied example key used to count as configured: every call went out with
+ * `nvapi-your-key-here`, came back 401 and read as "temporarily unavailable",
+ * and the embedding sweep repeated it every five minutes.
+ */
+describe("resolveLlmConfig — example keys", () => {
+  it.each([
+    "nvapi-your-key-here",
+    "sk-your-key-here",
+    "your-api-key",
+    "YOUR_API_KEY",
+    "<your key>",
+    "changeme",
+  ])("treats %s as no key", (key) => {
+    expect(isPlaceholderKey(key)).toBe(true);
+    expect(
+      resolveLlmConfig({ LLM_PROVIDER: "gemini", LLM_API_KEY_GEMINI: key }).apiKey,
+    ).toBe("");
+    expect(
+      resolveLlmConfig({
+        LLM_BASE_URL: "https://llm.test/v1",
+        LLM_API_KEY: key,
+        LLM_MODEL: "m",
+      }).apiKey,
+    ).toBe("");
+  });
+
+  it("falls through an example provider key to a real shared one", () => {
+    const config = resolveLlmConfig({
+      LLM_PROVIDER: "nvidia",
+      LLM_API_KEY_NVIDIA: "nvapi-your-key-here",
+      LLM_API_KEY: "real-shared-key",
+    });
+
+    expect(config.apiKey).toBe("real-shared-key");
+  });
+
+  it("keeps the backup off when its key is an example", () => {
+    const config = resolveLlmConfig({
+      LLM_BACKUP_PROVIDER: "gemini",
+      LLM_API_KEY_GEMINI: "your-key-here",
+    });
+
+    expect(config.backup).toBeNull();
+  });
+
+  it("accepts keys that only look like keys", () => {
+    for (const key of [
+      "nvapi-key",
+      "sk-proj-abc123",
+      "AIzaSyD4Tq0wQx7Lm2Np9Rs3Tu5Vw8Yz1Ab6Cd",
+    ]) {
+      expect(isPlaceholderKey(key)).toBe(false);
+    }
+  });
+
+  it("recognises every example key .env.example ships", () => {
+    const example = readFileSync(
+      path.resolve(__dirname, "../../.env.example"),
+      "utf8",
+    );
+    const keys = [...example.matchAll(/^#?\s*(LLM_[A-Z_]*API_KEY[A-Z_]*)=(.*)$/gm)]
+      .map((m) => m[2]!.trim())
+      .filter((v) => v.length > 0);
+
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) expect(isPlaceholderKey(key)).toBe(true);
   });
 });

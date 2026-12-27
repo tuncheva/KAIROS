@@ -2432,6 +2432,7 @@
     "aiUnavailable": "The AI assistant is temporarily unavailable. Please try again in a few minutes.",
     "errors": {
       "notConfigured": "The AI assistant is not set up on this server yet.",
+      "notConfiguredHint": "Whoever runs this server has to add a model provider key (LLM_PROVIDER and its LLM_API_KEY_… variable) to its environment and restart it. Until then the chat is off.",
       "badRequest": "The assistant could not process this request. Try rephrasing it.",
       "truncated": "The answer came out too long and was cut off. Try asking for less at once.",
       "budgetExceeded": "This request took too long and was stopped. Try a simpler or narrower question.",

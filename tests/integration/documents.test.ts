@@ -177,3 +177,18 @@ describeIntegration("documents: upload receipts", () => {
     expect(deleteFiles).not.toHaveBeenCalled();
   });
 });
+
+describeIntegration("integration.aiStatus", () => {
+  /**
+   * What the chat reads to say the assistant is not set up. Two booleans and
+   * nothing else: which provider or variable is missing is for the server log.
+   */
+  it("tells a signed-in user only whether the AI and embeddings are set up", async () => {
+    const user = await makeUser(h.db);
+    const status = await h.caller(user.id).integration.aiStatus();
+
+    expect(Object.keys(status).sort()).toEqual(["embeddingsConfigured", "llmConfigured"]);
+    expect(typeof status.llmConfigured).toBe("boolean");
+    expect(typeof status.embeddingsConfigured).toBe("boolean");
+  });
+});

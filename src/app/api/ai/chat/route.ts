@@ -44,6 +44,7 @@ import { isPinnable } from "~/server/llm/agents/registry";
 import { resolvePageContext } from "~/server/llm/context/pageContext";
 import { parsePageContext } from "~/lib/pageContext";
 import { publicAiError } from "~/server/llm/core/errorCodes";
+import { isLlmConfigured } from "~/server/llm/core/modelClient";
 import {
   isUserReasoningEffort,
   withUserReasoningEffort,
@@ -135,6 +136,17 @@ export async function POST(request: Request) {
   const userId = session?.user?.id;
   if (!userId) {
     return Response.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // No key, endpoint or model: say so, before the message costs anything.
+  // Without this the turn ran, A1 caught the configuration error and answered
+  // "temporarily unavailable, try again in a few minutes" — advice that can
+  // never work — and the attempt was charged to the daily limit.
+  if (!isLlmConfigured()) {
+    return Response.json(
+      { error: "The AI assistant is not set up on this server.", code: "AI_NOT_CONFIGURED" },
+      { status: 503 },
+    );
   }
 
   let body: ChatRequestBody;

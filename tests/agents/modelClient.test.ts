@@ -100,6 +100,36 @@ describe("modelClient — configuration", () => {
   it("reports configured when base url, key and model are all present", () => {
     expect(isLlmConfigured()).toBe(true);
   });
+
+  /**
+   * Asked at the top of the chat route: a throw there was a bare 500 instead
+   * of "the assistant is not set up".
+   */
+  it("reports an unknown provider as not configured rather than throwing", async () => {
+    const { env } = await import("~/env");
+    const settings = env as unknown as Record<string, unknown>;
+    settings.LLM_PROVIDER = "openai";
+    try {
+      expect(isLlmConfigured()).toBe(false);
+    } finally {
+      delete settings.LLM_PROVIDER;
+    }
+  });
+
+  it("does not count the example key from .env.example", async () => {
+    const { env } = await import("~/env");
+    const settings = env as unknown as Record<string, unknown>;
+    settings.LLM_API_KEY = "sk-your-key-here";
+    try {
+      expect(isLlmConfigured()).toBe(false);
+      await expect(chatCompletion({ messages: USER })).rejects.toMatchObject({
+        code: "AI_NOT_CONFIGURED",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      settings.LLM_API_KEY = "sk-test";
+    }
+  });
 });
 
 describe("modelClient — responses", () => {

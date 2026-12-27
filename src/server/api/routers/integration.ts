@@ -38,6 +38,8 @@ import {
   verifiedStorageKey,
 } from "~/server/llm/documents/storage";
 import { verifyUploadReceipt } from "~/server/llm/documents/uploadReceipt";
+import { isEmbeddingConfigured } from "~/server/llm/core/embeddings";
+import { isLlmConfigured } from "~/server/llm/core/modelClient";
 import { createLogger } from "~/server/logger";
 import {
   listApiKeys,
@@ -383,6 +385,23 @@ export const integrationRouter = createTRPCRouter({
       .where(eq(documents.userId, ctx.session.user.id))
       .orderBy(desc(documents.createdAt));
   }),
+
+  /**
+   * Whether this server can run the AI at all.
+   *
+   * Without a key the chat looked ready — input, example questions, a request
+   * counter — and the first message came back "temporarily unavailable", an
+   * outage that would never end. The chat reads this to say plainly that the
+   * assistant is not set up, and to keep the input closed. Booleans only:
+   * which provider or variable is missing is for the server log.
+   *
+   * Here rather than on the agent router because `embeddingsConfigured` is
+   * what decides whether documents are searchable by meaning or by words only.
+   */
+  aiStatus: protectedProcedure.query(() => ({
+    llmConfigured: isLlmConfigured(),
+    embeddingsConfigured: isEmbeddingConfigured(),
+  })),
 
   /**
    * Register an uploaded file and index it.

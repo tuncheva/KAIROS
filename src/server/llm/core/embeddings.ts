@@ -19,7 +19,7 @@ import "server-only";
 
 import { env } from "~/env";
 import { createLogger } from "~/server/logger";
-import { resolveLlmConfig } from "./providers";
+import { isPlaceholderKey, resolveLlmConfig } from "./providers";
 
 const log = createLogger("llm.embed");
 
@@ -58,7 +58,8 @@ function getEmbeddingConfig(): {
   // so that providers which serve both chat and embeddings only need one set of vars.
   const resolved = resolveLlmConfig(env);
   const baseUrl = (env.LLM_EMBEDDING_BASE_URL ?? resolved.baseUrl).replace(/\/$/, "");
-  const apiKey = env.LLM_EMBEDDING_API_KEY ?? resolved.apiKey;
+  const ownKey = env.LLM_EMBEDDING_API_KEY;
+  const apiKey = ownKey && !isPlaceholderKey(ownKey) ? ownKey : resolved.apiKey;
 
   if (!baseUrl || !apiKey) return null;
   const dims = Number(env.LLM_EMBEDDING_DIMS ?? String(DEFAULT_EMBEDDING_DIMS));

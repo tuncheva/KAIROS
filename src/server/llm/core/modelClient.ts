@@ -326,8 +326,17 @@ function resolveCandidates(req: ChatRequest): Candidate[] {
 
 /** True when the AI features have enough configuration to run at all. */
 export function isLlmConfigured(): boolean {
-  const { baseUrl, apiKey, models } = config();
-  return Boolean(baseUrl && apiKey && models.length > 0);
+  try {
+    const { baseUrl, apiKey, models } = config();
+    return Boolean(baseUrl && apiKey && models.length > 0);
+  } catch (err) {
+    // An unknown LLM_PROVIDER. Asked before a turn starts, so a throw here was
+    // a bare 500; it is a configuration the assistant cannot run on.
+    log.error("LLM configuration is invalid — every AI feature will fail", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1152,9 +1161,9 @@ function assertConfigured(): void {
     ? `LLM_API_KEY_${provider.toUpperCase()} (or LLM_API_KEY)`
     : "LLM_API_KEY";
   if (!apiKey) {
-    log.error(`${keyVar} is not set — every AI feature will fail`);
+    log.error(`${keyVar} is not set, or still holds the example value — every AI feature will fail`);
     throw new LlmNotConfiguredError(
-      `${keyVar} is not set. Add your provider key to .env (see .env.example).`,
+      `${keyVar} is not set, or still holds the example value. Add your provider key to .env (see .env.example).`,
     );
   }
   if (!baseUrl) {

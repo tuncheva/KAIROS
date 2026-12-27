@@ -139,6 +139,26 @@ function value(source: LlmEnvSource, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * The example keys of `.env.example` and the docs.
+ *
+ * A copied example used to count as configured: `isLlmConfigured()` said yes,
+ * every call went out with `nvapi-your-key-here`, failed with a 401 and read
+ * as "temporarily unavailable" — and the embedding sweep repeated it every
+ * five minutes. A placeholder is treated as no key at all.
+ */
+const PLACEHOLDER_KEY = /your[-_]?(?:api[-_]?)?key|key[-_]?here|^(?:sk|nvapi)-your|^change[-_]?me|^<[^>]*>$|^\.\.\.$/i;
+
+export function isPlaceholderKey(key: string): boolean {
+  return PLACEHOLDER_KEY.test(key.trim());
+}
+
+/** A key variable's value, or undefined when it is empty or an example. */
+function keyValue(source: LlmEnvSource, key: string): string | undefined {
+  const raw = value(source, key);
+  return raw && !isPlaceholderKey(raw) ? raw : undefined;
+}
+
 /** The named preset, or null for unset. An unknown name throws rather than silently falling back. */
 function selectPreset(
   source: LlmEnvSource,
@@ -166,8 +186,8 @@ function resolveBackup(source: LlmEnvSource): ResolvedLlmLane | null {
   const preset = selectPreset(source, "LLM_BACKUP_PROVIDER");
   const baseUrl = value(source, "LLM_BACKUP_BASE_URL") ?? preset?.baseUrl;
   const apiKey =
-    value(source, "LLM_BACKUP_API_KEY") ??
-    (preset ? value(source, preset.keyVar) : undefined);
+    keyValue(source, "LLM_BACKUP_API_KEY") ??
+    (preset ? keyValue(source, preset.keyVar) : undefined);
   const model = value(source, "LLM_BACKUP_MODEL") ?? preset?.model;
   if (!baseUrl || !apiKey || !model) return null;
 
@@ -191,8 +211,8 @@ export function resolveLlmConfig(source: LlmEnvSource): ResolvedLlmConfig {
 
   const baseUrl = value(source, "LLM_BASE_URL") ?? preset?.baseUrl ?? "";
   const apiKey =
-    (preset ? value(source, preset.keyVar) : undefined) ??
-    value(source, "LLM_API_KEY") ??
+    (preset ? keyValue(source, preset.keyVar) : undefined) ??
+    keyValue(source, "LLM_API_KEY") ??
     "";
 
   const model = value(source, "LLM_MODEL") ?? preset?.model;
