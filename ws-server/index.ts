@@ -18,6 +18,7 @@ import { snapshotFor, trackConnect, trackDisconnect } from "./presence";
 import { createPresenceAudience } from "./audience";
 import { sql } from "./db";
 import { createLogger } from "./logger";
+import { reportRedisErrors, type ErrorEmitter } from "./redisClients";
 import { startScheduler } from "./scheduler";
 
 const log = createLogger("ws");
@@ -107,7 +108,7 @@ const io = new Server<
 // ── Optional Redis peer-dependency shapes ────────────────────────────
 
 /** Minimal structural types for the optional `redis` / redis-adapter packages. */
-interface RedisClientLike {
+interface RedisClientLike extends ErrorEmitter {
   connect: () => Promise<unknown>;
   duplicate: () => RedisClientLike;
   pSubscribe: (
@@ -146,15 +147,17 @@ if (REDIS_NATIVE_URL) {
       const adapterMod: unknown = await import("@socket.io/redis-adapter");
       const { createAdapter } = adapterMod as RedisAdapterModuleLike;
 
-      const pubClient = createClient({ url: REDIS_NATIVE_URL });
-      const subClient = pubClient.duplicate();
+      // A client without an `error` listener throws on a dropped connection,
+      // which stopped this process; see `redisClients.ts`.
+      const pubClient = reportRedisErrors(createClient({ url: REDIS_NATIVE_URL }), "pub", log);
+      const subClient = reportRedisErrors(pubClient.duplicate(), "sub", log);
       await Promise.all([pubClient.connect(), subClient.connect()]);
 
       io.adapter(createAdapter(pubClient, subClient));
       log.info("redis adapter enabled for multi-instance scaling");
 
       // App-level Redis subscriber for app->WS fanout
-      const appSubClient = pubClient.duplicate();
+      const appSubClient = reportRedisErrors(pubClient.duplicate(), "app-sub", log);
       await appSubClient.connect();
       await appSubClient.pSubscribe("ws:*", (message: string, channel: string) => {
         try {
