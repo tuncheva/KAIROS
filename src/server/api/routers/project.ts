@@ -20,6 +20,7 @@ import {
   notifyProjectLifecycle,
 } from "~/server/notifications/workNotices";
 import { createLogger } from "~/server/logger";
+import { normalizeEmail } from "~/server/email/verificationCodes";
 
 const log = createLogger("project");
 
@@ -620,10 +621,11 @@ export const projectRouter = createTRPCRouter({
           .where(eq(users.id, ctx.session.user.id))
           .limit(1);
 
+        // Accounts are stored with a lower-cased address; match the same way.
         const [userToAdd] = await ctx.db
           .select()
           .from(users)
-          .where(eq(users.email, input.email));
+          .where(eq(users.email, normalizeEmail(input.email)));
 
         if (!userToAdd) {
           throw new TRPCError({ code: "NOT_FOUND", message: `No user found with email: ${input.email}. They must sign up first!` });

@@ -55,7 +55,13 @@ export const authRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const { email, password, name } = input;
+      const { password, name } = input;
+      // Stored the way every other path looks it up. Kept as typed, an address
+      // with a capital letter produced an account that could not be confirmed —
+      // the link carries the lower-cased address — or signed into, since sign-in
+      // lower-cases what it is given; and `A@x.com` and `a@x.com` could become
+      // two accounts.
+      const email = normalizeEmail(input.email);
 
       // Rate limit by email to prevent signup spam, and by IP so one source
       // cannot enumerate addresses by signing up as each of them in turn.
