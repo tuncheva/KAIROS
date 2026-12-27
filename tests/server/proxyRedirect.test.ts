@@ -52,16 +52,19 @@ describe("proxy — sign-in redirect for a page", () => {
     const res = await throughNext("http://localhost:3000/dashboard?tab=today");
 
     expect(res.status).toBe(307);
-    const location = new URL(res.headers.get("location")!);
+    // Since Next 16.5 the adapter itself turns a same-origin redirect back into
+    // a path; before, the router did it later. Either way it parses the proxy's
+    // `Location` with no base first, which is what has to keep working.
+    const location = new URL(res.headers.get("location")!, "http://localhost:3000");
     expect(location.pathname).toBe("/");
     expect(location.searchParams.get("callbackUrl")).toBe("/dashboard?tab=today");
   });
 
   it("reaches the browser as a path, so a reverse proxy's Host does not leak", async () => {
     // Behind nginx forwarding `Host: localhost:3000`, the server's own origin is
-    // localhost. Next's router turns a redirect to that origin into a path
-    // (`resolve-routes`, against the request's initial URL) before it is sent,
-    // so the browser resolves it against the public domain it is actually on.
+    // localhost. Next turns a redirect to that origin into a path — the adapter
+    // since 16.5, the router (`resolve-routes`) before — so the browser
+    // resolves it against the public domain it is actually on.
     const initUrl = "http://localhost:3000/projects/7?view=board";
     const res = await throughNext(initUrl, {
       headers: { host: "localhost:3000", "x-forwarded-proto": "https" },

@@ -37,24 +37,24 @@
     "prepare": "simple-git-hooks"
   },
   "dependencies": {
-    "@auth/drizzle-adapter": "^1.7.2",
+    "@auth/drizzle-adapter": "^1.11.3",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/source-serif-4": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@phosphor-icons/react": "^2.1.10",
     "@t3-oss/env-nextjs": "^0.12.0",
     "@tanstack/react-query": "^5.69.0",
-    "@trpc/client": "^11.0.0",
-    "@trpc/react-query": "^11.0.0",
-    "@trpc/server": "^11.0.0",
+    "@trpc/client": "^11.8.0",
+    "@trpc/react-query": "^11.8.0",
+    "@trpc/server": "^11.8.0",
     "@uploadthing/react": "^7.3.3",
     "argon2": "^0.44.0",
     "chart.js": "^4.5.1",
     "clsx": "^2.1.1",
     "date-fns": "^3.0.0",
-    "drizzle-orm": "^0.41.0",
+    "drizzle-orm": "^0.45.2",
     "gsap": "^3.13.0",
-    "next": "16.1.1",
+    "next": "16.5.3",
     "next-auth": "5.0.0-beta.32",
     "next-intl": "^4.7.0",
     "next-themes": "^0.4.6",
@@ -65,8 +65,8 @@
     "react-dom": "19.2.3",
     "resend": "^6.5.2",
     "server-only": "^0.0.1",
-    "socket.io": "^4.8.3",
-    "socket.io-client": "^4.8.3",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
     "stripe": "^22.6.2",
     "superjson": "^2.2.1",
     "tailwind-merge": "^3.4.0",
@@ -80,7 +80,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.3",
-    "@next/eslint-plugin-next": "^16.1.6",
+    "@next/eslint-plugin-next": "^16.5.3",
     "@tailwindcss/postcss": "^4.0.15",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -99,13 +99,13 @@
     "autoprefixer": "^10.4.22",
     "baseline-browser-mapping": "^2.9.19",
     "dotenv-cli": "^11.0.0",
-    "drizzle-kit": "^0.30.6",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^9.23.0",
-    "eslint-config-next": "16.1.1",
+    "eslint-config-next": "16.5.3",
     "eslint-plugin-drizzle": "^0.2.3",
     "eslint-plugin-react-hooks": "^7.1.1",
     "jsdom": "^28.1.0",
-    "postcss": "^8.5.6",
+    "postcss": "^8.5.35",
     "prettier": "^3.5.3",
     "prettier-plugin-tailwindcss": "^0.6.11",
     "simple-git-hooks": "^2.14.0",
@@ -122,6 +122,12 @@
   "overrides": {
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@<7.1.2": "^7.1.2",
+      "ws@>=8.0.0 <8.23.0": "^8.23.4"
+    }
   },
   "simple-git-hooks": {
     "pre-push": "pnpm typecheck && pnpm test"
