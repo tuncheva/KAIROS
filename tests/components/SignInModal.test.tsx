@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { signIn } from "next-auth/react";
 import { SignInModal } from "~/components/auth/SignInModal";
+import { locales } from "~/i18n/locales";
 
 describe("SignInModal", () => {
   const defaultProps = {
@@ -138,6 +139,15 @@ describe("SignInModal", () => {
 
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(screen.getByText("Welcome back")).toBeInTheDocument();
+  });
+
+  it("counts only the languages it offers", () => {
+    const { container } = render(<SignInModal {...defaultProps} />);
+    const label = [...container.querySelectorAll("div")].find(
+      (d) => d.textContent === "Languages",
+    );
+    expect(label?.previousElementSibling?.textContent).toBe(String(locales.length));
+    expect(locales.length).toBe(2);
   });
 
   // There are no terms of service to agree to, so the consent line points at
