@@ -3084,7 +3084,9 @@
         "moved": "moved",
         "noted": "added a note to",
         "deleted": "deleted",
-        "isDue": "is due"
+        "isDue": "is due",
+        "commented": "commented on",
+        "uncommented": "deleted a comment on"
       }
     },
     "delete": {
@@ -3247,6 +3249,17 @@
       },
       "history": {
         "label": "History"
+      },
+      "comments": {
+        "label": "Comments",
+        "empty": "No comments yet.",
+        "placeholder": "Write a comment…",
+        "post": "Post",
+        "posting": "Posting…",
+        "delete": "Delete",
+        "someone": "Someone",
+        "forbidden": "You can't comment in this project.",
+        "failed": "The comment wasn't saved. Try again."
       },
       "subtaskTitle": "New subtask",
       "parent": "Subtask of",
