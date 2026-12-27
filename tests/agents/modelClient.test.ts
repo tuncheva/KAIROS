@@ -495,6 +495,73 @@ describe("modelClient — Gemini thought signatures", () => {
 });
 
 /**
+ * Next aborts `request.signal` with a `ResponseAborted` when the client goes
+ * away — not an `AbortError`. Classified by name, a closed tab looked like a
+ * failing model: the chain moved on to the fallback, logged "every LLM
+ * candidate failed" and raised `LlmUnavailableError`.
+ */
+describe("modelClient — the caller hanging up", () => {
+  function responseAborted() {
+    const err = new Error("This operation was aborted");
+    err.name = "ResponseAborted";
+    return err;
+  }
+
+  /** A typed stand-in for fetch: the shared `vi.fn()` expects a void return. */
+  function stubFetch(impl: (url: string, init: RequestInit) => Promise<Response>) {
+    fetchMock = vi.fn(impl);
+    vi.stubGlobal("fetch", fetchMock);
+  }
+
+  it("stops at once on the caller's abort, whatever the error is called", async () => {
+    const controller = new AbortController();
+    stubFetch((_url, init) => {
+      controller.abort(responseAborted());
+      return Promise.reject(init.signal!.reason as Error);
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const outcome = chatCompletion({ messages: USER, signal: controller.signal });
+
+    await expect(outcome).rejects.toMatchObject({ name: "ResponseAborted" });
+    await expect(outcome).rejects.not.toBeInstanceOf(LlmUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it("stops a streamed call the same way", async () => {
+    const controller = new AbortController();
+    stubFetch((_url, init) => {
+      controller.abort(responseAborted());
+      return Promise.reject(init.signal!.reason as Error);
+    });
+
+    const drain = async () => {
+      for await (const _ of streamCompletion({ messages: USER, signal: controller.signal })) {
+        // nothing arrives
+      }
+    };
+
+    await expect(drain()).rejects.toMatchObject({ name: "ResponseAborted" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not try the next model when the caller hangs up during a backoff", async () => {
+    const controller = new AbortController();
+    stubFetch(() => {
+      setTimeout(() => controller.abort(responseAborted()), 5);
+      return Promise.resolve(errorResponse(503, { "Retry-After": "1" }));
+    });
+
+    await expect(
+      chatCompletion({ messages: USER, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "ResponseAborted" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
  * OpenAI numbers every streamed tool-call delta with `index`; Gemini's
  * compatible endpoint sends each call whole in its own frame without one. Read
  * as "position in the frame", every call landed in slot 0: the last name with

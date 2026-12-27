@@ -255,12 +255,21 @@ export async function POST(request: Request) {
     ]);
   });
 
+  /** Set once the stream is finished, or the client has gone. */
+  let closed = false;
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let closed = false;
       const send = (event: string, data: unknown) => {
-        if (closed) return;
-        controller.enqueue(encoder.encode(sse(event, data)));
+        if (closed || request.signal.aborted) return;
+        // Once the client has gone, `enqueue` throws ("Controller is already
+        // closed") — and thrown from inside a tool or delta callback, that
+        // became the turn's own error.
+        try {
+          controller.enqueue(encoder.encode(sse(event, data)));
+        } catch {
+          closed = true;
+        }
       };
 
       try {
@@ -287,9 +296,17 @@ export async function POST(request: Request) {
         );
 
         const latencyMs = Date.now() - startedAt;
-        turn = { result, latencyMs };
+        // A turn the client walked away from is not stored. A1 answers an
+        // abort with its fallback reply, and that would sit in the history as
+        // "temporarily unavailable" — an answer the user never saw, to a
+        // question that was not the problem.
+        if (!request.signal.aborted) turn = { result, latencyMs };
         send("result", { ...result, conversationId, latencyMs });
       } catch (err) {
+        if (request.signal.aborted) {
+          log.info("agent turn stopped: the client went away", { conversationId });
+          return;
+        }
         log.error("agent turn failed", { err });
         send("error", {
           message:
@@ -302,8 +319,15 @@ export async function POST(request: Request) {
         });
       } finally {
         closed = true;
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // Already closed: the client cancelled the stream.
+        }
       }
+    },
+    cancel() {
+      closed = true;
     },
   });
 

@@ -980,6 +980,13 @@ async function handleFailure(
   req: ChatRequest,
   skipLanes: Set<Candidate["lane"]>,
 ): Promise<"retry" | "advance"> {
+  // The caller hung up. Checked on the caller's own signal rather than by the
+  // error's name: Next aborts a request whose client went away with a
+  // `ResponseAborted`, not an `AbortError`, and read by name that looked like a
+  // failing model — the chain moved on, logged "every LLM candidate failed"
+  // and raised `LlmUnavailableError` for a turn nobody was waiting for.
+  if (req.signal?.aborted) throw abortReason(req.signal);
+
   const verdict = verdictFor(err, attempt);
   if (verdict.action === "throw") throw err;
 
@@ -1036,10 +1043,19 @@ function backoffMs(attempt: number): number {
   return Math.round(Math.random() * ceiling);
 }
 
+/** What an aborted signal was aborted with, as an error to throw. */
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error("The operation was aborted", { cause: reason });
+  err.name = "AbortError";
+  return err;
+}
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error("Aborted"));
+      reject(abortReason(signal));
       return;
     }
     const timer = setTimeout(() => {
@@ -1048,7 +1064,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     function onAbort() {
       clearTimeout(timer);
-      reject(new Error("Aborted"));
+      if (signal) reject(abortReason(signal));
     }
     signal?.addEventListener("abort", onAbort, { once: true });
   });
