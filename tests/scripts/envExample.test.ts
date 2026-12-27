@@ -27,9 +27,10 @@ const GOOD = {
 /** Imports src/env.js with only `vars` (plus PATH) in the environment. */
 function loadEnv(vars: Record<string, string>): { ok: boolean; output: string } {
   const url = new URL(`file://${path.join(root, "src/env.js")}`).href;
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "", ...vars };
   const res = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`], {
     cwd: root,
-    env: { PATH: process.env.PATH ?? "", ...vars },
+    env: env as NodeJS.ProcessEnv,
     encoding: "utf8",
   });
   return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };

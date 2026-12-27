@@ -10,11 +10,13 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { aiConversations, aiFindings, aiMessages, aiSchedules, projects, tasks, users } from "~/server/db/schema";
 
+import type * as SeedModule from "../../scripts/seed-demo";
 import type { SeedResult } from "../../scripts/seed-demo";
+import type * as Geocode from "~/server/geo/geocode";
 import { createHarness, describeIntegration, type Harness } from "./harness";
 
 vi.mock("~/server/geo/geocode", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/server/geo/geocode")>()),
+  ...(await importOriginal<typeof Geocode>()),
   geocodePlace: vi.fn(() => Promise.resolve(null)),
 }));
 
@@ -27,7 +29,7 @@ vi.mock("~/server/redis/publisher", async (importOriginal) => {
 
 describeIntegration("demo seed", () => {
   let harness: Harness;
-  let seedDemo: typeof import("../../scripts/seed-demo").seedDemo;
+  let seedDemo: typeof SeedModule.seedDemo;
   let first: Extract<SeedResult, { created: true }>;
   const quiet = { log: () => undefined };
 

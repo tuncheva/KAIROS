@@ -44,7 +44,7 @@ function run(
       resolved,
       {
         cwd: empty,
-        env: childEnv,
+        env: childEnv as NodeJS.ProcessEnv,
         stdio: "pipe",
       },
     );
