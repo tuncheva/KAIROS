@@ -19,14 +19,12 @@ const COLUMNS = [
         links: [
             { labelKey: "footerAbout", href: "/about" },
             { labelKey: "footerContact", href: "/contact" },
-            { labelKey: "footerCareers", href: "/careers" },
         ],
     },
     {
         headingKey: "footerLegal",
         links: [
             { labelKey: "footerPrivacy", href: "/privacy" },
-            { labelKey: "footerTerms", href: "/terms" },
             { labelKey: "footerSecurity", href: "/security" },
         ],
     },

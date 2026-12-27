@@ -188,7 +188,7 @@ describe("privacy policy — what the code does", () => {
   it("says uploaded files outlive the account exactly while the deletion leaves them", () => {
     const settings = readSrc("server/api/routers/settings.ts");
     const deletion = settings.slice(settings.indexOf("deleteAllData:"));
-    const deletesFiles = /deleteFiles/.test(deletion);
+    const deletesFiles = deletion.includes('deleteFiles');
 
     const retention = render(facts()).section("retention");
     // When account deletion starts removing the files from UploadThing, this

@@ -140,11 +140,14 @@ describe("SignInModal", () => {
     expect(screen.getByText("Welcome back")).toBeInTheDocument();
   });
 
-  it("renders terms and privacy notice", async () => {
+  // There are no terms of service to agree to, so the consent line points at
+  // the privacy policy alone; it used to link a /terms page that was a stub.
+  it("renders the privacy notice and no link to terms", async () => {
     const user = userEvent.setup();
-    render(<SignInModal {...defaultProps} />);
+    const { container } = render(<SignInModal {...defaultProps} />);
     await user.click(screen.getByRole("button", { name: "Sign up" }));
-    expect(screen.getByText(/Terms of Service/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Privacy policy/i })).toHaveAttribute("href", "/privacy");
+    expect(container.querySelector('a[href="/terms"]')).toBeNull();
   });
 
   /**

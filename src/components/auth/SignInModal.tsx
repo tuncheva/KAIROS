@@ -645,8 +645,6 @@ export function SignInModal({
         </span>
         <span>
           {t("signUp.agreeTerms")}{" "}
-          <a href="/terms" className="text-accent-primary underline underline-offset-2">{t("signUp.termsOfService")}</a>{" "}
-          {t("signUp.and")}{" "}
           <a href="/privacy" className="text-accent-primary underline underline-offset-2">{t("signUp.privacyPolicy")}</a>.
         </span>
       </label>

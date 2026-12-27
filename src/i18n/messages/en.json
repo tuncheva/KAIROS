@@ -734,9 +734,7 @@
     "footerEvents": "Events",
     "footerAbout": "About",
     "footerContact": "Contact",
-    "footerCareers": "Careers",
     "footerPrivacy": "Privacy",
-    "footerTerms": "Terms",
     "footerSecurity": "Security",
     "aboutKairos": "About Kairos — getting started, FAQ and contact"
   },
@@ -2113,9 +2111,7 @@
         "creatingAccount": "Creating Account...",
         "hasAccount": "Already have an account?",
         "logIn": "Log in",
-        "agreeTerms": "I agree to the",
-        "termsOfService": "Terms of Service",
-        "and": "and",
+        "agreeTerms": "I have read the",
         "privacyPolicy": "Privacy policy",
         "createdButSignInFailed": "Account created but sign in failed. Please try signing in.",
         "error": "An error occurred during sign up"
@@ -2662,19 +2658,7 @@
     }
   },
   "staticPages": {
-    "backHome": "Back to home",
-    "aboutTitle": "About Kairos",
-    "aboutBody": "Kairos is one workspace for planning work with a team and publishing the events that come out of it. A fuller page is still being written.",
-    "contactTitle": "Contact",
-    "contactBody": "A proper contact page is on the way. Until then, reach us from your workspace settings.",
-    "careersTitle": "Careers",
-    "careersBody": "No roles are open yet. Open positions will be listed here when there are any.",
-    "privacyTitle": "Privacy",
-    "privacyBody": "Our privacy policy is being prepared and will be published here.",
-    "termsTitle": "Terms",
-    "termsBody": "Our terms of service are being prepared and will be published here.",
-    "securityTitle": "Security",
-    "securityBody": "A write-up of how Kairos protects your data is being prepared and will be published here."
+    "backHome": "Back to home"
   },
   "dashboard": {
     "greeting": {
@@ -4089,5 +4073,41 @@
     "inputChart": "Bar chart: number of cases by category",
     "notesHeading": "Notes on the run",
     "chartTable": "The same values as a table"
+  },
+  "securityPage": {
+    "metaTitle": "Security · KAIROS",
+    "eyebrow": "Security",
+    "title": "How KAIROS protects your data",
+    "lead": "What the application's code does to protect accounts and content. Only what the code actually does is described here.",
+    "passwordsHeading": "Passwords",
+    "passwordsBody": "Passwords are never stored as text. Only a hash computed with Argon2id is kept, and a sign-in is checked against it. The same goes for the PIN.",
+    "signInHeading": "Signing in",
+    "signInBody": "Failed sign-in attempts are limited to {attempts} per {minutes} minutes, separately for each account and each network address. An account can also require a second step: after the password, an email brings an eight-digit code and an approval link, and a session is created only in the browser where the password was entered.",
+    "sessionsHeading": "Sessions",
+    "sessionsBody": "A session is a signed token (JWT) in a cookie that the page's JavaScript cannot read. It lasts up to {days} days and is renewed while you use the app.",
+    "notesHeading": "Locked notes",
+    "notesBody": "The content of a locked note is encrypted on the server with AES-256-GCM. The key is derived from the note's password with PBKDF2-HMAC-SHA512 and {iterations} iterations, so without the password the text cannot be read from the database. The access keys of connected calendars are encrypted with the same algorithm.",
+    "permissionsHeading": "Roles and permissions",
+    "permissionsBody": "In an organisation each role has separate permissions: inviting and removing members, creating and editing projects, assigning and deleting tasks, seeing analytics. The server checks them on every request. The interface only hides what would be refused anyway.",
+    "aiHeading": "Artificial intelligence",
+    "aiBody": "The agents read only what the user has access to. A change an agent proposes is a draft: it is applied only once a person confirms it, unless the user has chosen to let small task and note changes apply on their own. Permissions are checked again at the moment of applying.",
+    "browserHeading": "The browser",
+    "browserBody": "Pages are sent with security headers, among them a Content Security Policy and a ban on embedding KAIROS in other sites (X-Frame-Options: DENY).",
+    "reportHeading": "Reporting a problem",
+    "reportBody": "If you find a vulnerability, write to <link>{email}</link>.",
+    "reportUnset": "This installation names no address for reporting vulnerabilities."
+  },
+  "contactPage": {
+    "metaTitle": "Contact · KAIROS",
+    "eyebrow": "Contact",
+    "title": "Contact",
+    "lead": "KAIROS is a diploma project. Questions, personal data requests and security problems all go to one address.",
+    "emailHeading": "Email",
+    "emailBody": "Write to <link>{email}</link>.",
+    "emailUnset": "This installation names no contact address.",
+    "repositoryHeading": "Source code",
+    "repositoryBody": "The code is public:",
+    "privacyBody": "How personal data is processed, and how to download or delete yours, is described in the",
+    "privacyLink": "privacy policy"
   }
 }

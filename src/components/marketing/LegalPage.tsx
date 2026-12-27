@@ -11,10 +11,10 @@ export type LegalSection = {
 };
 
 /**
- * Shell for long-form legal documents (privacy policy, terms).
+ * Shell for long-form legal documents (the privacy policy).
  *
- * Distinct from `StaticPage`, which renders a single paragraph and stays the right
- * shape for the small about/contact/careers stubs. The table of contents is derived
+ * Distinct from `MarketingShell`, which frames the shorter About, Security and
+ * Contact pages without a table of contents. The table of contents is derived
  * from `sections` rather than passed separately, so the nav and the body cannot
  * drift apart. No client JS: native anchors do the navigating, which keeps this a
  * server component.
