@@ -20,9 +20,13 @@
  */
 
 import { TRPCError } from "@trpc/server";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 
-import { flagsForRole, type PermissionFlag } from "~/lib/permissions";
+import {
+  flagsForRole,
+  type MemberPermissionFlags,
+  type PermissionFlag,
+} from "~/lib/permissions";
 import type { TRPCContext } from "~/server/api/trpc";
 import {
   agentOrgAdminApplies,
@@ -51,7 +55,13 @@ import {
   noticePermissionsChanged,
   noticeRoleChanged,
 } from "~/server/notifications/orgNotices";
-import { generateInviteToken, hashInviteToken } from "~/server/orgs/inviteGrants";
+import {
+  generateInviteToken,
+  hashInviteToken,
+  resolveGrant,
+  type InviteGrant,
+} from "~/server/orgs/inviteGrants";
+import { assertSeatAvailable } from "~/server/billing/seats";
 
 import {
   computePlanHash,
@@ -127,11 +137,9 @@ function hashPlan(plan: OrgAdminDraft): string {
   return computePlanHash(rest);
 }
 
-interface CallerMembership {
+/** All eight flags: an invite may not grant one the inviter lacks. */
+interface CallerMembership extends MemberPermissionFlags {
   role: string;
-  canAddMembers: boolean;
-  canKickMembers: boolean;
-  canManageRoles: boolean;
 }
 
 /**
@@ -150,8 +158,13 @@ async function callerMembership(
     .select({
       role: organizationMembers.role,
       canAddMembers: organizationMembers.canAddMembers,
+      canAssignTasks: organizationMembers.canAssignTasks,
+      canCreateProjects: organizationMembers.canCreateProjects,
+      canDeleteTasks: organizationMembers.canDeleteTasks,
       canKickMembers: organizationMembers.canKickMembers,
       canManageRoles: organizationMembers.canManageRoles,
+      canEditProjects: organizationMembers.canEditProjects,
+      canViewAnalytics: organizationMembers.canViewAnalytics,
     })
     .from(organizationMembers)
     .where(
@@ -672,22 +685,65 @@ export const a5OrgAdmin = {
     }
 
     // ---- invites
+    //
+    // The rules of `organization.inviteMember`, in its order, so that the agent
+    // is never the way around the dialog: who may invite, what they may grant,
+    // nobody already in or already invited, a free seat, and only then the
+    // daily budget — a refused invite does not cost a send.
     for (const op of plan.invites) {
       const me = await caller(op.organizationId);
-      if (!me?.canAddMembers) {
+      if (!me || !(me.role === "admin" || me.canAddMembers)) {
         results.refused.push(
           `${op.email}: you no longer have permission to invite people to that organization.`,
         );
         continue;
       }
 
-      // Only an admin may invite somebody straight into an administrative role.
-      // Without this, `canAddMembers` alone would be a privilege-escalation path:
-      // invite an accomplice as admin, and the organization has a second owner.
-      if (flagsForRole(op.role).canManageRoles && me.role !== "admin") {
+      // Inviting an admin needs an admin with `canManageRoles`, and a delegated
+      // inviter cannot hand out a flag they do not hold themselves.
+      let grant: InviteGrant;
+      try {
+        grant = resolveGrant(me, { role: op.role });
+      } catch (err) {
         results.refused.push(
-          `${op.email}: only an admin can invite someone as an administrator.`,
+          `${op.email}: ${err instanceof TRPCError ? err.message : "that invitation is not allowed."}`,
         );
+        continue;
+      }
+
+      const email = op.email.trim().toLowerCase();
+      const [existingUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email}`)
+        .limit(1);
+      if (existingUser && (await callerMembership(input.ctx, op.organizationId, existingUser.id))) {
+        results.refused.push(`${op.email}: they are already a member of that organization.`);
+        continue;
+      }
+
+      const [pending] = await db
+        .select({ id: organizationInvites.id })
+        .from(organizationInvites)
+        .where(
+          and(
+            eq(organizationInvites.organizationId, op.organizationId),
+            sql`lower(${organizationInvites.email}) = ${email}`,
+            eq(organizationInvites.status, "pending"),
+            or(isNull(organizationInvites.expiresAt), gt(organizationInvites.expiresAt, new Date())),
+          ),
+        )
+        .limit(1);
+      if (pending) {
+        results.refused.push(`${op.email}: they already have a pending invitation.`);
+        continue;
+      }
+
+      try {
+        await assertSeatAvailable(op.organizationId);
+      } catch (err) {
+        if (!(err instanceof TRPCError)) throw err;
+        results.refused.push(`${op.email}: ${err.message}`);
         continue;
       }
 
@@ -701,17 +757,17 @@ export const a5OrgAdmin = {
         continue;
       }
 
-      // Minted and delivered exactly as `organization.inviteMember` does: the
-      // row used to be written with no token hash and nobody told, so the
-      // invitee had no email, no bell entry and no link that could accept it.
-      const email = op.email.toLowerCase();
+      // Minted, stored and delivered exactly as `organization.inviteMember`
+      // does, the resolved grant included.
       const token = generateInviteToken();
       const [invite] = await db
         .insert(organizationInvites)
         .values({
           organizationId: op.organizationId,
           email,
-          role: op.role,
+          role: grant.role,
+          displayRole: grant.displayRole,
+          permissions: grant.permissions,
           acceptTokenHash: hashInviteToken(token),
           invitedById: userId,
           status: "pending",
@@ -721,22 +777,12 @@ export const a5OrgAdmin = {
       results.invitesSent += 1;
 
       if (invite) {
-        const [existingUser] = await db
-          .select({ id: users.id })
-          .from(users)
-          .where(sql`lower(${users.email}) = ${email}`)
-          .limit(1);
-        // An existing member gets no "you're invited" bell entry for a
-        // workspace they are already in.
-        const alreadyMember = existingUser
-          ? await callerMembership(input.ctx, op.organizationId, existingUser.id)
-          : null;
         await deliverOrgInvite({
           db,
           invite,
           token,
           inviterId: userId,
-          existingUserId: existingUser && !alreadyMember ? existingUser.id : null,
+          existingUserId: existingUser?.id ?? null,
         });
       }
     }

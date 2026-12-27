@@ -10,7 +10,14 @@ import {
   type Harness,
 } from "./harness";
 import type { TRPCContext } from "~/server/api/trpc";
-import { agentOrgAdminDrafts, organizationMembers, users } from "~/server/db/schema";
+import {
+  agentOrgAdminDrafts,
+  organizationInvites,
+  organizationMembers,
+  organizations,
+  users,
+} from "~/server/db/schema";
+import { flagsForRole } from "~/lib/permissions";
 import { a5OrgAdmin } from "~/server/llm/orchestrator/a5OrgAdmin";
 import { computePlanHash } from "~/server/llm/orchestrator/shared";
 import { OrgAdminDraftSchema } from "~/server/llm/schemas/a5OrgAdminSchemas";
@@ -72,6 +79,20 @@ describeIntegration("A5 org admin apply follows the organization router", () => 
     return id;
   }
 
+  const invite = (email: string, role = "member") => ({
+    organizationId: orgId,
+    email,
+    role,
+    rationale: "Joining the team.",
+  });
+
+  async function invitesTo(email: string) {
+    return h.db
+      .select({ role: organizationInvites.role, permissions: organizationInvites.permissions })
+      .from(organizationInvites)
+      .where(and(eq(organizationInvites.organizationId, orgId), eq(organizationInvites.email, email)));
+  }
+
   const removal = (targetUserId: string) => ({
     removals: [{ organizationId: orgId, targetUserId, targetName: "Target", rationale: "Left the team." }],
   });
@@ -97,6 +118,62 @@ describeIntegration("A5 org admin apply follows the organization router", () => 
     expect(res.results.membersRemoved).toBe(0);
     expect(res.results.refused.join(" ")).toMatch(/permission to remove members/);
     expect(await membership(targetId)).not.toBeNull();
+  });
+
+  it("invites as an admin only for an admin who manages roles", async () => {
+    // An admin role whose role management was taken away.
+    const adminLite = (await makeUser(h.db, { name: "Admin lite" })).id;
+    await addMember(h.db, orgId, adminLite, "admin", { canManageRoles: false });
+
+    const email = `second-owner-${uniq()}@example.test`;
+    const res = await applyAs(adminLite, { invites: [invite(email, "admin")] });
+    expect(res.results.invitesSent).toBe(0);
+    expect(res.results.refused.join(" ")).toMatch(/role management/);
+    expect(await invitesTo(email)).toHaveLength(0);
+  });
+
+  it("refuses an invite that grants more than the inviter holds", async () => {
+    // Delegated: may invite, and nothing else.
+    const delegate = (await makeUser(h.db, { name: "Delegate" })).id;
+    await addMember(h.db, orgId, delegate, "guest", { canAddMembers: true });
+
+    const email = `colleague-${uniq()}@example.test`;
+    const res = await applyAs(delegate, { invites: [invite(email, "member")] });
+    expect(res.results.invitesSent).toBe(0);
+    expect(res.results.refused.join(" ")).toMatch(/permissions you don't have/);
+    expect(await invitesTo(email)).toHaveLength(0);
+  });
+
+  it("invites nobody twice, and nobody already in", async () => {
+    const memberEmail = `member-${uniq()}@example.test`;
+    const member = (await makeUser(h.db, { name: "Already here", email: memberEmail })).id;
+    await addMember(h.db, orgId, member, "member");
+    const email = `new-${uniq()}@example.test`;
+
+    const res = await applyAs(adminId, {
+      invites: [invite(memberEmail), invite(email), invite(email.toUpperCase())],
+    });
+    expect(res.results.invitesSent).toBe(1);
+    expect(res.results.refused).toHaveLength(2);
+    expect(res.results.refused.join(" ")).toMatch(/already a member/);
+    expect(res.results.refused.join(" ")).toMatch(/pending invitation/);
+    // Stored as the dialog stores it: the resolved grant, not only the role.
+    expect(await invitesTo(email)).toEqual([{ role: "member", permissions: flagsForRole("member") }]);
+  });
+
+  it("refuses an invite when every seat is taken", async () => {
+    const seatsOrg = (await makeOrganization(h.db, adminId)).id;
+    await addMember(h.db, seatsOrg, adminId, "admin");
+    await h.db
+      .update(organizations)
+      .set({ plan: "team", seats: 1, currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000) })
+      .where(eq(organizations.id, seatsOrg));
+
+    const res = await applyAs(adminId, {
+      invites: [{ ...invite(`full-${uniq()}@example.test`), organizationId: seatsOrg }],
+    });
+    expect(res.results.invitesSent).toBe(0);
+    expect(res.results.refused.join(" ")).toMatch(/seats/);
   });
 
   it("moves a removed member off the organization they were working in", async () => {
