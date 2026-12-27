@@ -14,6 +14,8 @@ vi.mock("~/env", () => ({
     LLM_API_KEY: "test-key",
     LLM_MODEL: "primary-model",
     AUTH_SECRET: "x".repeat(32),
+    // No Redis: the real limiter on its in-memory window.
+    AI_RATE_LIMIT: 50,
   },
 }));
 
@@ -24,17 +26,14 @@ vi.mock("next/server", () => ({
   },
 }));
 
-vi.mock("~/server/auth", () => ({
-  auth: vi.fn(async () => ({ user: { id: "user-1" }, expires: "2099-01-01T00:00:00.000Z" })),
+const auth = vi.fn(async () => ({
+  user: { id: "user-1" },
+  expires: "2099-01-01T00:00:00.000Z",
 }));
+vi.mock("~/server/auth", () => ({ auth }));
 vi.mock("~/server/db", () => ({ db: {} }));
 vi.mock("~/server/billing/entitlements", () => ({
   entitlementsFor: vi.fn(async () => ({ agentPinning: false, aiRequestsPerDay: 50 })),
-}));
-const consumeRateLimit = vi.fn(async () => undefined);
-vi.mock("~/server/security/rateLimit", () => ({
-  consumeRateLimit,
-  recordExtraAiCall: vi.fn(async () => undefined),
 }));
 
 const runAgentTurn = vi.fn();
@@ -60,6 +59,16 @@ vi.mock("~/server/llm/conversations", () => ({
 }));
 
 const { POST } = await import("~/app/api/ai/chat/route");
+const { checkRateLimit } = await import("~/server/security/rateLimit");
+const { recordModelCall } = await import("~/server/llm/core/usageMeter");
+
+const call = (model: string, purpose: string) => ({
+  model,
+  promptTokens: 100,
+  completionTokens: 10,
+  cachedPromptTokens: 0,
+  purpose,
+});
 
 /** What A1 hands back — including when it falls back after a failure. */
 function turnResult(summary: string) {
@@ -104,6 +113,7 @@ async function runAfter() {
 beforeEach(() => {
   vi.clearAllMocks();
   afterCallbacks.length = 0;
+  auth.mockResolvedValue({ user: { id: "user-1" }, expires: "2099-01-01T00:00:00.000Z" });
 });
 
 afterEach(() => {
@@ -116,7 +126,6 @@ describe("POST /api/ai/chat", () => {
    * dashboard summed zeros and grouped every turn under "unrecorded".
    */
   it("stores who served the turn and what every call in it cost", async () => {
-    const { recordModelCall } = await import("~/server/llm/core/usageMeter");
     runAgentTurn.mockImplementation(async () => {
       // A1's routing call, its answer, then a sub-agent on the fast model.
       recordModelCall({ model: "gemini-3.5-flash-lite", promptTokens: 900, completionTokens: 40, cachedPromptTokens: 0, purpose: "a1#1" });
@@ -150,6 +159,27 @@ describe("POST /api/ai/chat", () => {
       .map((c) => (c as unknown[])[1] as Record<string, unknown>)
       .find((m) => m.role === "assistant");
     expect(assistant).toMatchObject({ model: null, promptTokens: null, completionTokens: null });
+  });
+
+  /**
+   * ADR-0010: every model call counts. The door charged one; each
+   * sub-agent's first call, the title and the summary went uncounted.
+   */
+  it("charges every model call of the turn to the daily limit", async () => {
+    auth.mockResolvedValue({ user: { id: "user-budget" }, expires: "2099-01-01T00:00:00.000Z" });
+    runAgentTurn.mockImplementation(async () => {
+      recordModelCall(call("gemini-3.5-flash-lite", "a1"));
+      recordModelCall(call("gemini-3.1-flash-lite", "a2"));
+      recordModelCall(call("gemini-3.1-flash-lite", "a4"));
+      return turnResult("Готово.");
+    });
+
+    const res = await POST(chatRequest({ message: "Планирай и подреди" }));
+    await res.text();
+    await runAfter();
+
+    // One at the door, two settled after: a turn with two sub-agents costs three.
+    expect((await checkRateLimit("user-budget", 50)).remaining).toBe(47);
   });
 
   it("streams the turn and stores both sides of it", async () => {

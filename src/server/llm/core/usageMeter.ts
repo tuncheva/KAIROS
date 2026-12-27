@@ -34,30 +34,67 @@ export interface TurnUsage {
   promptTokens: number;
   completionTokens: number;
   cachedPromptTokens: number;
+  /**
+   * Extra calls already charged to the rate limit from inside the turn (the
+   * tool loop's later iterations, JSON repairs) — so whoever settles the turn
+   * against the limit charges only what nobody has.
+   */
+  paidExtraCalls: number;
 }
 
-const storage = new AsyncLocalStorage<MeteredCall[]>();
+interface MeterState {
+  calls: MeteredCall[];
+  paidExtraCalls: number;
+}
+
+const storage = new AsyncLocalStorage<MeterState>();
+
+/**
+ * One turn's meter. `usage()` reads it whether or not the turn finished:
+ * a turn that threw halfway still made — and was billed for — its calls.
+ */
+export class UsageMeter {
+  private readonly state: MeterState = { calls: [], paidExtraCalls: 0 };
+
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    return storage.run(this.state, fn);
+  }
+
+  usage(): TurnUsage {
+    return summarizeUsage(this.state.calls, this.state.paidExtraCalls);
+  }
+}
 
 /** Run `fn` with a fresh meter, and hand back what it recorded. */
 export async function withUsageMeter<T>(
   fn: () => Promise<T>,
 ): Promise<{ result: T; usage: TurnUsage }> {
-  const calls: MeteredCall[] = [];
-  const result = await storage.run(calls, fn);
-  return { result, usage: summarizeUsage(calls) };
+  const meter = new UsageMeter();
+  const result = await meter.run(fn);
+  return { result, usage: meter.usage() };
 }
 
 /** Called by `modelClient` once per successful completion. */
 export function recordModelCall(call: MeteredCall): void {
-  storage.getStore()?.push(call);
+  storage.getStore()?.calls.push(call);
 }
 
-export function summarizeUsage(calls: readonly MeteredCall[]): TurnUsage {
+/** Called by the rate limiter when it charges an extra call inside a turn. */
+export function notePaidExtraCall(): void {
+  const state = storage.getStore();
+  if (state) state.paidExtraCalls++;
+}
+
+export function summarizeUsage(
+  calls: readonly MeteredCall[],
+  paidExtraCalls = 0,
+): TurnUsage {
   return {
     calls: [...calls],
     model: calls[0]?.model ?? null,
     promptTokens: calls.reduce((sum, c) => sum + c.promptTokens, 0),
     completionTokens: calls.reduce((sum, c) => sum + c.completionTokens, 0),
     cachedPromptTokens: calls.reduce((sum, c) => sum + c.cachedPromptTokens, 0),
+    paidExtraCalls,
   };
 }

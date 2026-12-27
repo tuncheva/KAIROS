@@ -34,7 +34,7 @@ import { db } from "~/server/db";
 import type { TRPCContext } from "~/server/api/trpc";
 import { createLogger } from "~/server/logger";
 import { entitlementsFor } from "~/server/billing/entitlements";
-import { consumeRateLimit } from "~/server/security/rateLimit";
+import { consumeRateLimit, settleTurnCalls } from "~/server/security/rateLimit";
 import {
   handoffReplies,
   runAgentTurn,
@@ -48,7 +48,7 @@ import {
   isUserReasoningEffort,
   withUserReasoningEffort,
 } from "~/server/llm/core/effortScope";
-import { withUsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
+import { UsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
 import type { TargetAgent } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 import {
   appendMessage,
@@ -206,6 +206,13 @@ export async function POST(request: Request) {
    */
   let turn: { result: AgentTurnResult; latencyMs: number; usage: TurnUsage } | null = null;
 
+  /**
+   * Every model call the turn makes — A1, its tool iterations, any sub-agent,
+   * any JSON repair — reports here: the stored row says who answered and what
+   * it cost, and the calls nobody charged to the rate limit are charged after.
+   */
+  const meter = new UsageMeter();
+
   // Registered before the stream runs, executed after it finishes. None of this
   // is anything the user can see, and `ensureTitle` and `maybeSummarize` are
   // model calls of their own, so none of it belongs in front of the answer.
@@ -255,13 +262,28 @@ export async function POST(request: Request) {
     }
 
     // Independent of each other and of the writes above: one failing must not
-    // skip the other.
-    await Promise.allSettled([
-      history.length === 0
-        ? ensureTitle(ctx, conversationId, message)
-        : Promise.resolve(),
-      maybeSummarize(ctx, conversationId),
-    ]);
+    // skip the other. Metered on their own: a title and a summary are model
+    // calls the user's message caused, and nothing else charges them.
+    const background = new UsageMeter();
+    await background.run(() =>
+      Promise.allSettled([
+        history.length === 0
+          ? ensureTitle(ctx, conversationId, message)
+          : Promise.resolve(),
+        maybeSummarize(ctx, conversationId),
+      ]),
+    );
+
+    // ADR-0010: every model call counts. The door paid for one; the tool loop
+    // and JSON repair charged their own extras; the rest — each sub-agent's
+    // first call, the title, the summary — are charged here. Also for a turn
+    // that failed or was abandoned: its calls were made and billed upstream.
+    try {
+      await settleTurnCalls(userId, meter.usage(), 1);
+      await settleTurnCalls(userId, background.usage(), 0);
+    } catch (err) {
+      log.warn("failed to charge a turn's extra model calls", { err });
+    }
   });
 
   /** Set once the stream is finished, or the client has gone. */
@@ -284,10 +306,7 @@ export async function POST(request: Request) {
       try {
         send("start", { conversationId });
 
-        // Every model call the turn makes — A1, its tool iterations, any
-        // sub-agent, any JSON repair — reports to this meter, so the stored
-        // row can say who answered and what it cost.
-        const { result, usage } = await withUsageMeter(() =>
+        const result = await meter.run(() =>
           withUserReasoningEffort(effort, () =>
             runAgentTurn({
               ctx,
@@ -314,7 +333,7 @@ export async function POST(request: Request) {
         // abort with its fallback reply, and that would sit in the history as
         // "temporarily unavailable" — an answer the user never saw, to a
         // question that was not the problem.
-        if (!request.signal.aborted) turn = { result, latencyMs, usage };
+        if (!request.signal.aborted) turn = { result, latencyMs, usage: meter.usage() };
         send("result", { ...result, conversationId, latencyMs });
       } catch (err) {
         if (request.signal.aborted) {

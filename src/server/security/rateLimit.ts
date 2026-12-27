@@ -12,9 +12,12 @@
  * is capping spend, that was the weakest link.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { TRPCError } from "@trpc/server";
 
 import { env } from "~/env";
+import { notePaidExtraCall, type TurnUsage } from "~/server/llm/core/usageMeter";
 import { readWindow, recordHit } from "~/server/security/slidingWindow";
 
 // ---------------------------------------------------------------------------
@@ -124,7 +127,52 @@ export async function consumeRateLimit(
  * iteration cap.
  */
 export async function recordExtraAiCall(userId: string): Promise<void> {
-  await recordHit(key(userId), WINDOW_MS, Date.now());
+  // Inside a scheduled run the extra call belongs to the system window: the
+  // tool loop and JSON repair cannot tell a scheduled turn from a chat one,
+  // and charging the interactive window would let a schedule eat the
+  // morning's budget — the thing the system window exists to prevent.
+  await recordHit(extraCallKey(userId), WINDOW_MS, Date.now());
+  notePaidExtraCall();
+}
+
+function extraCallKey(userId: string): string {
+  return budgetScope.getStore() === "system" ? systemKey(userId) : key(userId);
+}
+
+/**
+ * Charge the calls of a finished turn that nobody charged on the way.
+ *
+ * The door pays for one call, the tool loop for its later iterations and JSON
+ * repair for its rounds. Everything else a turn does — each sub-agent's first
+ * call, a title, a summary — went uncounted, so "N messages a day" capped
+ * nothing like N calls. Settling from the turn's usage meter catches all of it
+ * without every call site having to remember.
+ *
+ * Recorded without checking, like {@link recordExtraAiCall}: the turn is over,
+ * and the next request meets the ceiling at the door.
+ *
+ * @param paidAtDoor how many of the turn's calls the caller already consumed.
+ */
+export async function settleTurnCalls(
+  userId: string,
+  usage: Pick<TurnUsage, "calls" | "paidExtraCalls">,
+  paidAtDoor: number,
+): Promise<number> {
+  const unpaid = usage.calls.length - paidAtDoor - usage.paidExtraCalls;
+  for (let i = 0; i < unpaid; i++) {
+    await recordHit(extraCallKey(userId), WINDOW_MS, Date.now());
+  }
+  return Math.max(0, unpaid);
+}
+
+const budgetScope = new AsyncLocalStorage<"system">();
+
+/**
+ * Run a scheduled job so every extra model call inside it is charged to the
+ * user's system window rather than their interactive one.
+ */
+export function withSystemAiBudget<T>(fn: () => Promise<T>): Promise<T> {
+  return budgetScope.run("system", fn);
 }
 
 // ---------------------------------------------------------------------------
