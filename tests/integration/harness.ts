@@ -54,6 +54,8 @@ export const describeIntegration = hasDatabase ? describe : describe.skip;
 
 export interface Harness {
   db: TRPCContext["db"];
+  /** The scratch schema the migrations were applied to; dropped by `cleanup`. */
+  schema: string;
   /** Build a caller as a given user, or anonymously when `userId` is null. */
   caller: (userId: string | null) => ReturnType<typeof createCaller>;
   cleanup: () => Promise<void>;
@@ -130,6 +132,7 @@ export async function createHarness(label: string): Promise<Harness> {
 
   return {
     db,
+    schema: scratch,
     caller: (userId: string | null) =>
       createCaller({
         db,

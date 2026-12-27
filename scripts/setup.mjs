@@ -718,7 +718,12 @@ async function checkDatabase(env, opts) {
     }
     // The harness creates `vector` inside each scratch schema. An extension
     // already installed elsewhere in that database hides the types from it.
-    const test = await connect(testUrl, { attempts: 3 });
+    let test;
+    try {
+      test = await connect(testUrl, { attempts: 3 });
+    } catch (err) {
+      return warn(`Cannot connect to TEST_DATABASE_URL (${redact(testUrl)}): ${err.message}. pnpm test:integration needs it.`);
+    }
     try {
       const [ext] = await test`
         select n.nspname as schema from pg_extension e
@@ -776,7 +781,7 @@ async function searchIndexes(env) {
 function verify() {
   step("Schema check (pnpm db:verify)");
   const r = runPnpm(["run", "db:verify"], { capture: true });
-  const missing = /(\d+) missing\./.exec(r.out);
+  const missing = /(\d+) missing\b/.exec(r.out);
   if (r.code !== 0 || missing) {
     console.log(r.out);
     fail(`pnpm db:verify reports ${missing ? `${missing[1]} missing` : "a problem"} (see above).`);

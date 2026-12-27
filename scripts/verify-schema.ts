@@ -6,8 +6,17 @@
  * before `fix-migration-journal.ts` existed. "Applied successfully" and "the
  * column is there" were different facts, and only one of them was checked.
  *
- * Run after a migrate against a database that matters.
+ * Run after a migrate against a database that matters. Exits 1 when anything
+ * required is missing, so `pnpm bootstrap` and CI can rely on it; it used to
+ * print "N missing." and exit 0, which read as success everywhere.
+ *
+ * Every lookup is scoped to one schema (the connection's current schema by
+ * default). Unscoped, an object left in another schema — a scratch schema from
+ * an interrupted integration run, say — answered for the one being checked.
  */
+
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import postgres from "postgres";
 
@@ -128,104 +137,168 @@ const INDEXES = [
   "note_embedding_idx",
 ];
 
+/**
+ * The full-text indexes from `scripts/sql/search-indexes.sql`, which live outside
+ * the migrations. Search is correct without them and slow, which no test notices;
+ * `pnpm bootstrap` creates them, and any other database needs that file run once.
+ */
+const SEARCH_INDEXES = [
+  "tasks_fts_idx",
+  "projects_fts_idx",
+  "sticky_notes_fts_idx",
+  "event_fts_idx",
+  "task_comments_fts_idx",
+];
+
+/** The pg_trgm block of the same file is optional: reported, never counted as missing. */
+const OPTIONAL_INDEXES = ["tasks_title_trgm_idx", "projects_title_trgm_idx"];
+
+export interface SchemaReport {
+  schema: string;
+  /** Required objects that are absent or wrong. Non-zero fails the check. */
+  missing: number;
+  /** Optional objects that are absent. Reported only. */
+  optionalMissing: number;
+  lines: string[];
+}
+
+/**
+ * Check `schema` (default: the connection's current schema) for everything the
+ * migrations and the search-index script create.
+ */
+export async function verifySchema(sql: postgres.Sql, schema?: string): Promise<SchemaReport> {
+  const target =
+    schema ?? (await sql<{ name: string }[]>`SELECT current_schema() AS name`)[0]?.name ?? "public";
+  const lines: string[] = [];
+  let missing = 0;
+  let optionalMissing = 0;
+  const record = (kind: string, name: string, ok: boolean, problem = "MISSING") => {
+    if (!ok) missing += 1;
+    lines.push(`${kind.padEnd(7)} ${name.padEnd(32)} ${ok ? "OK" : problem}`);
+  };
+
+  for (const table of TABLES) {
+    const rows = await sql<{ present: boolean }[]>`
+      SELECT to_regclass(format('%I.%I', ${target}::text, ${table}::text)) IS NOT NULL AS present`;
+    record("table", table, rows[0]?.present ?? false);
+  }
+
+  for (const [table, column] of COLUMNS) {
+    const rows = await sql`
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = ${target} AND table_name = ${table} AND column_name = ${column}`;
+    record("column", `${table}.${column}`, rows.length > 0);
+  }
+
+  for (const [enumName, value] of ENUM_VALUES) {
+    const rows = await sql`
+      SELECT 1 FROM pg_enum e
+      JOIN pg_type t ON t.oid = e.enumtypid
+      JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = ${target} AND t.typname = ${enumName} AND e.enumlabel = ${value}`;
+    record("enum", `${enumName}.${value}`, rows.length > 0);
+  }
+
+  const indexExists = async (index: string) =>
+    (await sql`SELECT 1 FROM pg_indexes WHERE schemaname = ${target} AND indexname = ${index}`)
+      .length > 0;
+
+  for (const index of INDEXES) record("index", index, await indexExists(index));
+
+  let searchMissing = 0;
+  for (const index of SEARCH_INDEXES) {
+    const ok = await indexExists(index);
+    if (!ok) searchMissing += 1;
+    record("search", index, ok);
+  }
+  if (searchMissing) {
+    lines.push("        run scripts/sql/search-indexes.sql once on this database (pnpm bootstrap does)");
+  }
+
+  for (const index of OPTIONAL_INDEXES) {
+    const ok = await indexExists(index);
+    if (!ok) optionalMissing += 1;
+    lines.push(`${"option".padEnd(7)} ${index.padEnd(32)} ${ok ? "OK" : "absent (optional, needs pg_trgm)"}`);
+  }
+
+  // Extensions are per database, not per schema.
+  for (const extension of EXTENSIONS) {
+    const rows = await sql`SELECT 1 FROM pg_extension WHERE extname = ${extension}`;
+    record("ext", extension, rows.length > 0);
+  }
+
+  for (const trigger of TRIGGERS) {
+    const rows = await sql`
+      SELECT 1 FROM pg_trigger tg
+      JOIN pg_class c ON c.oid = tg.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = ${target} AND tg.tgname = ${trigger} AND NOT tg.tgisinternal`;
+    record("trigger", trigger, rows.length > 0);
+  }
+
+  for (const constraint of CONSTRAINTS) {
+    const rows = await sql`
+      SELECT 1 FROM pg_constraint con
+      JOIN pg_namespace n ON n.oid = con.connamespace
+      WHERE n.nspname = ${target} AND con.conname = ${constraint}`;
+    record("constr", constraint.slice(0, 32), rows.length > 0);
+  }
+
+  // A vector column of the wrong width is worse than a missing one: it passes
+  // the column check above and then rejects every insert at runtime, because
+  // pgvector fixes the dimension at the column rather than at query time.
+  for (const table of ["document_chunks", "tasks", "sticky_notes"]) {
+    const [row] = await sql<{ type: string }[]>`
+      SELECT format_type(a.atttypid, a.atttypmod) AS type
+      FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = ${target} AND c.relname = ${table} AND a.attname = 'embedding'
+        AND a.attnum > 0 AND NOT a.attisdropped`;
+    const expected = `halfvec(${String(EMBEDDING_DIMS)})`;
+    // format_type schema-qualifies a type whose schema is not on the search_path.
+    const ok = row ? row.type.replace(/^.*\./, "") === expected : false;
+    record("dims", `${table}.embedding`, ok, `EXPECTED ${expected}, GOT ${row?.type ?? "nothing"}`);
+  }
+
+  // The full-text index is only used if the query's configuration matches the
+  // index's exactly. A mismatch is silent: correct results, sequential scan.
+  const [fts] = await sql<{ def: string }[]>`
+    SELECT indexdef AS def FROM pg_indexes
+    WHERE schemaname = ${target} AND indexname = 'document_chunk_fts_idx'`;
+  if (fts) record("config", "document FTS uses 'simple'", fts.def.includes("'simple'"), "MISMATCH");
+
+  return { schema: target, missing, optionalMissing, lines };
+}
+
 async function main(): Promise<void> {
   const url = process.env.DATABASE_DIRECT_URL ?? process.env.DATABASE_URL;
   if (!url) throw new Error("No DATABASE_URL configured");
 
   const sql = postgres(url, { max: 1, prepare: false });
-  let missing = 0;
-
   try {
-    for (const table of TABLES) {
-      const rows = await sql<{ present: boolean }[]>`
-        SELECT to_regclass(${`public.${table}`}) IS NOT NULL AS present`;
-      const ok = rows[0]?.present ?? false;
-      if (!ok) missing += 1;
-      console.log(`table   ${table.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const [table, column] of COLUMNS) {
-      const rows = await sql`
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = ${table} AND column_name = ${column}`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`column  ${`${table}.${column}`.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const [enumName, value] of ENUM_VALUES) {
-      const rows = await sql`
-        SELECT 1 FROM pg_enum e
-        JOIN pg_type t ON t.oid = e.enumtypid
-        WHERE t.typname = ${enumName} AND e.enumlabel = ${value}`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`enum    ${`${enumName}.${value}`.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const index of INDEXES) {
-      const rows = await sql`SELECT 1 FROM pg_indexes WHERE indexname = ${index}`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`index   ${index.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const extension of EXTENSIONS) {
-      const rows = await sql`SELECT 1 FROM pg_extension WHERE extname = ${extension}`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`ext     ${extension.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const trigger of TRIGGERS) {
-      const rows = await sql`SELECT 1 FROM pg_trigger WHERE tgname = ${trigger} AND NOT tgisinternal`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`trigger ${trigger.padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    for (const constraint of CONSTRAINTS) {
-      const rows = await sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraint}`;
-      const ok = rows.length > 0;
-      if (!ok) missing += 1;
-      console.log(`constr  ${constraint.slice(0, 32).padEnd(32)} ${ok ? "OK" : "MISSING"}`);
-    }
-
-    // A vector column of the wrong width is worse than a missing one: it passes
-    // the column check above and then rejects every insert at runtime, because
-    // pgvector fixes the dimension at the column rather than at query time.
-    for (const table of ["document_chunks", "tasks", "sticky_notes"]) {
-      const [row] = await sql<{ type: string }[]>`
-        SELECT format_type(a.atttypid, a.atttypmod) AS type
-        FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
-        WHERE c.relname = ${table} AND a.attname = 'embedding'
-          AND a.attnum > 0 AND NOT a.attisdropped`;
-      const expected = `halfvec(${String(EMBEDDING_DIMS)})`;
-      const ok = row?.type === expected;
-      if (!ok) missing += 1;
-      console.log(
-        `dims    ${`${table}.embedding`.padEnd(32)} ${ok ? "OK" : `EXPECTED ${expected}, GOT ${row?.type ?? "nothing"}`}`,
-      );
-    }
-
-    // The full-text index is only used if the query's configuration matches the
-    // index's exactly. A mismatch is silent: correct results, sequential scan.
-    const [fts] = await sql<{ def: string }[]>`
-      SELECT indexdef AS def FROM pg_indexes
-      WHERE indexname = 'document_chunk_fts_idx'`;
-    if (fts) {
-      const usesSimple = fts.def.includes("'simple'");
-      if (!usesSimple) missing += 1;
-      console.log(
-        `config  ${"document FTS uses 'simple'".padEnd(32)} ${usesSimple ? "OK" : "MISMATCH"}`,
-      );
-    }
-
-    console.log(missing === 0 ? "\nAll present." : `\n${String(missing)} missing.`);
+    const report = await verifySchema(sql);
+    for (const line of report.lines) console.log(line);
+    console.log(
+      report.missing === 0
+        ? `\nAll present (schema ${report.schema}).`
+        : `\n${String(report.missing)} missing (schema ${report.schema}).`,
+    );
+    process.exitCode = report.missing === 0 ? 0 : 1;
   } finally {
     await sql.end();
   }
 }
 
-await main();
+/** Run as a script (`pnpm db:verify`); imported by the integration test, it only exports. */
+function invokedDirectly(): boolean {
+  const script = process.argv[1];
+  if (!script) return false;
+  try {
+    return fs.realpathSync(script) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) await main();
