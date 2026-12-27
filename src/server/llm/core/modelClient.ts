@@ -391,6 +391,17 @@ export interface ToolCall {
   name: string;
   /** Raw JSON string as emitted by the model; parse defensively. */
   arguments: string;
+  /**
+   * Provider data that has to travel back with this call, untouched — the
+   * wire's `extra_content`.
+   *
+   * Gemini 3 and 4 put a `thought_signature` here (`extra_content.google`) and
+   * answer the next request of the turn with a 400 when the first call of a
+   * step comes back without it, which on a tool loop is every turn that used a
+   * tool. Opaque on purpose: nothing reads it, it is only carried from the
+   * response into the history the loop sends next.
+   */
+  extraContent?: Record<string, unknown>;
 }
 
 export type ChatMessage =
@@ -547,6 +558,8 @@ interface WireToolCall {
   id?: string;
   type?: string;
   function?: { name?: string; arguments?: string };
+  /** Gemini's OpenAI layer: `{ google: { thought_signature } }`. See {@link ToolCall.extraContent}. */
+  extra_content?: unknown;
 }
 
 interface WireMessage {
@@ -577,7 +590,89 @@ interface WireCompletion {
   usage?: WireUsage;
 }
 
-function toWireMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Merge `extra_content` fragments: nested objects merge, later scalars win. */
+function mergeExtraContent(
+  into: Record<string, unknown> | undefined,
+  next: unknown,
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(next)) return into;
+  if (!into) return { ...next };
+  const merged: Record<string, unknown> = { ...into };
+  for (const [key, value] of Object.entries(next)) {
+    const prev = merged[key];
+    merged[key] =
+      isPlainObject(prev) && isPlainObject(value)
+        ? mergeExtraContent(prev, value)
+        : value;
+  }
+  return merged;
+}
+
+/**
+ * Gemini, on Google's OpenAI-compatible endpoint or behind a namespaced id.
+ *
+ * Matched on the model rather than the host because the family is what
+ * validates signatures; the same ids are served by Vertex as `google/gemini-…`.
+ */
+function isGeminiModel(model: string): boolean {
+  return model.slice(model.lastIndexOf("/") + 1).startsWith("gemini-");
+}
+
+/**
+ * Google's documented stand-in for a call Gemini did not produce.
+ *
+ * A step that reaches Gemini without a signature — written by another model
+ * after a failover, say — fails the whole request with a 400. Google documents
+ * this value for exactly that case ("thought signatures" guide, as quoted in the
+ * 2026-12-26 provider research); it skips validation and costs some reasoning
+ * quality, which beats losing the turn.
+ */
+const GEMINI_SKIP_SIGNATURE = "skip_thought_signature_validator";
+
+function hasThoughtSignature(extra: Record<string, unknown> | undefined): boolean {
+  const google = extra?.google;
+  return isPlainObject(google) && typeof google.thought_signature === "string";
+}
+
+/**
+ * The `extra_content` to send with one call, for the model about to read it.
+ *
+ * - **Gemini** gets the call's own data back verbatim. Only the first call of a
+ *   step is validated, so only that one gets the stand-in when it has none.
+ * - **Anyone else** gets the call's data minus Google's part: a history that
+ *   fails over from Gemini to another provider still carries signatures, and
+ *   those mean nothing outside Gemini.
+ */
+function wireExtraContent(
+  call: ToolCall,
+  firstOfStep: boolean,
+  gemini: boolean,
+): Record<string, unknown> | undefined {
+  if (!gemini) {
+    if (!call.extraContent) return undefined;
+    const { google: _google, ...rest } = call.extraContent;
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  }
+  if (!firstOfStep || hasThoughtSignature(call.extraContent)) {
+    return call.extraContent;
+  }
+  log.warn("tool call has no thought signature; sending Google's bypass value", {
+    tool: call.name,
+  });
+  return mergeExtraContent(call.extraContent, {
+    google: { thought_signature: GEMINI_SKIP_SIGNATURE },
+  });
+}
+
+function toWireMessages(
+  messages: ChatMessage[],
+  model: string,
+): Array<Record<string, unknown>> {
+  const gemini = isGeminiModel(model);
   return messages.map((m) => {
     if (m.role === "tool") {
       return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
@@ -588,11 +683,15 @@ function toWireMessages(messages: ChatMessage[]): Array<Record<string, unknown>>
         content: m.content,
         ...(m.toolCalls?.length
           ? {
-              tool_calls: m.toolCalls.map((tc) => ({
-                id: tc.id,
-                type: "function",
-                function: { name: tc.name, arguments: tc.arguments },
-              })),
+              tool_calls: m.toolCalls.map((tc, i) => {
+                const extra = wireExtraContent(tc, i === 0, gemini);
+                return {
+                  id: tc.id,
+                  type: "function",
+                  function: { name: tc.name, arguments: tc.arguments },
+                  ...(extra ? { extra_content: extra } : {}),
+                };
+              }),
             }
           : {}),
       };
@@ -616,11 +715,15 @@ function readToolCalls(calls: WireToolCall[] | undefined): ToolCall[] {
   if (!Array.isArray(calls)) return [];
   return calls
     .filter((c) => c.function?.name)
-    .map((c, i) => ({
-      id: c.id ?? `call_${String(i)}`,
-      name: c.function?.name ?? "",
-      arguments: c.function?.arguments ?? "{}",
-    }));
+    .map((c, i) => {
+      const extraContent = mergeExtraContent(undefined, c.extra_content);
+      return {
+        id: c.id ?? `call_${String(i)}`,
+        name: c.function?.name ?? "",
+        arguments: c.function?.arguments ?? "{}",
+        ...(extraContent ? { extraContent } : {}),
+      };
+    });
 }
 
 function readUsage(usage: WireUsage | undefined): ChatUsage | undefined {
@@ -642,7 +745,7 @@ function buildBody(
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
-    messages: toWireMessages(req.messages),
+    messages: toWireMessages(req.messages, model),
     temperature: req.temperature ?? 0.2,
     max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
   };
@@ -1221,7 +1324,7 @@ export type StreamEvent =
 class ToolCallAccumulator {
   private readonly byIndex = new Map<
     number,
-    { id: string; name: string; args: string }
+    { id: string; name: string; args: string; extra?: Record<string, unknown> }
   >();
 
   push(deltas: Array<WireToolCall & { index?: number }> | undefined): void {
@@ -1233,6 +1336,7 @@ class ToolCallAccumulator {
         id: delta.id ?? existing.id,
         name: delta.function?.name ?? existing.name,
         args: existing.args + (delta.function?.arguments ?? ""),
+        extra: mergeExtraContent(existing.extra, delta.extra_content),
       });
     }
   }
@@ -1245,6 +1349,7 @@ class ToolCallAccumulator {
         id: v.id || `call_${String(index)}`,
         name: v.name,
         arguments: v.args || "{}",
+        ...(v.extra ? { extraContent: v.extra } : {}),
       }));
   }
 }

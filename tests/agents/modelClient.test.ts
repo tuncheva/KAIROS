@@ -342,6 +342,158 @@ describe("modelClient — responses", () => {
   });
 });
 
+/**
+ * Gemini 3 and 4 attach a `thought_signature` to the first tool call of each step
+ * and refuse the next request of the turn with a 400 when it does not come back.
+ * The shapes are the reconstructed fixtures in `fixtures/geminiOpenAiCompat.ts`.
+ */
+describe("modelClient — Gemini thought signatures", () => {
+  const SIGNED = { google: { thought_signature: "SIG-A" } };
+
+  it("keeps extra_content from a streamed tool call", async () => {
+    const { geminiToolCallFrames } = await import("./fixtures/geminiOpenAiCompat");
+    fetchMock.mockResolvedValue(
+      sseResponse(
+        geminiToolCallFrames([
+          { id: "fc-a", name: "listProjects", args: {}, signature: "SIG-A" },
+        ]),
+      ),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls).toEqual([
+      { id: "fc-a", name: "listProjects", arguments: "{}", extraContent: SIGNED },
+    ]);
+  });
+
+  it("keeps extra_content from a non-streamed tool call", async () => {
+    fetchMock.mockResolvedValue(
+      completion(
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "fc-a",
+              type: "function",
+              function: { name: "listProjects", arguments: "{}" },
+              extra_content: SIGNED,
+            },
+          ],
+        },
+        { finishReason: "tool_calls" },
+      ),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+    expect(res.toolCalls[0]?.extraContent).toEqual(SIGNED);
+  });
+
+  it("sends extra_content back on the call it came with", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({
+      model: "gemini-3.5-flash-lite",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            { id: "fc-a", name: "listProjects", arguments: "{}", extraContent: SIGNED },
+            { id: "fc-b", name: "listTasks", arguments: '{"projectId":7}' },
+          ],
+        },
+        { role: "tool", toolCallId: "fc-a", content: "[]" },
+        { role: "tool", toolCallId: "fc-b", content: "[]" },
+      ],
+    });
+
+    const body = requestBody(0) as { messages: Array<{ tool_calls?: unknown[] }> };
+    expect(body.messages[1]?.tool_calls).toEqual([
+      {
+        id: "fc-a",
+        type: "function",
+        function: { name: "listProjects", arguments: "{}" },
+        extra_content: SIGNED,
+      },
+      // Gemini signs only the first call of a parallel step; the second goes
+      // back exactly as it came, without one.
+      {
+        id: "fc-b",
+        type: "function",
+        function: { name: "listTasks", arguments: '{"projectId":7}' },
+      },
+    ]);
+  });
+
+  it("gives Gemini the documented stand-in for a step it did not sign", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await chatCompletion({
+      model: "gemini-3.5-flash-lite",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            { id: "c1", name: "listProjects", arguments: "{}" },
+            { id: "c2", name: "listTasks", arguments: "{}" },
+          ],
+        },
+        { role: "tool", toolCallId: "c1", content: "[]" },
+        { role: "tool", toolCallId: "c2", content: "[]" },
+      ],
+    });
+    warn.mockRestore();
+
+    const body = requestBody(0) as {
+      messages: Array<{ tool_calls?: Array<{ extra_content?: unknown }> }>;
+    };
+    const calls = body.messages[1]?.tool_calls ?? [];
+    // A step written by another model (a failover mid-loop) has no signature,
+    // and without one the whole request is a 400.
+    expect(calls[0]?.extra_content).toEqual({
+      google: { thought_signature: "skip_thought_signature_validator" },
+    });
+    expect(calls[1]).not.toHaveProperty("extra_content");
+  });
+
+  it("does not send Google's signature to another provider", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({
+      model: "openai/gpt-oss-120b",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            {
+              id: "fc-a",
+              name: "listProjects",
+              arguments: "{}",
+              extraContent: { ...SIGNED, other: { kept: true } },
+            },
+          ],
+        },
+        { role: "tool", toolCallId: "fc-a", content: "[]" },
+      ],
+    });
+
+    const body = requestBody(0) as {
+      messages: Array<{ tool_calls?: Array<{ extra_content?: unknown }> }>;
+    };
+    expect(body.messages[1]?.tool_calls?.[0]?.extra_content).toEqual({
+      other: { kept: true },
+    });
+  });
+});
+
 describe("modelClient — truncation", () => {
   /**
    * The configured model spends part of its budget on reasoning before writing

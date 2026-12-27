@@ -365,7 +365,11 @@ async function probeTools() {
     return;
   }
 
-  const call = toolCalls[0] as { id?: string; function?: { name?: string; arguments?: string } };
+  const call = toolCalls[0] as {
+    id?: string;
+    function?: { name?: string; arguments?: string };
+    extra_content?: unknown;
+  };
   let argsOk = false;
   try {
     const parsed = JSON.parse(call.function?.arguments ?? "") as { projectId?: unknown };
@@ -383,11 +387,21 @@ async function probeTools() {
   await probeToolRoundTrip(call);
 }
 
-/** Feed a tool result back and confirm the endpoint completes the round trip. */
+/**
+ * Feed a tool result back and confirm the endpoint completes the round trip.
+ *
+ * The call goes back with its `extra_content`, as the app sends it: Gemini 3 and
+ * 4 put a `thought_signature` there and refuse this request with a 400 without
+ * it, which is exactly the failure this step exists to catch.
+ */
 async function probeToolRoundTrip(call: {
   id?: string;
   function?: { name?: string; arguments?: string };
+  extra_content?: unknown;
 }) {
+  if (call.extra_content !== undefined) {
+    console.log("      (the call carries extra_content — sent back with the result)");
+  }
   const { status, json, text } = await post({
     model: MODEL,
     messages: [
@@ -403,6 +417,9 @@ async function probeToolRoundTrip(call: {
               name: call.function?.name ?? "listTasks",
               arguments: call.function?.arguments ?? '{"projectId":7}',
             },
+            ...(call.extra_content !== undefined
+              ? { extra_content: call.extra_content }
+              : {}),
           },
         ],
       },
