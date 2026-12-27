@@ -87,6 +87,40 @@ async function loadDraft(ctx: TRPCContext, draftId: string, userId: string) {
   return draft;
 }
 
+/**
+ * Take a removed member off the organization they were removed from, as
+ * `organization.removeMember` does: on to another of their organizations, or
+ * back to personal mode when they have none. Left alone, their session would
+ * keep the organization as the active workspace.
+ */
+async function moveOffOrganization(
+  ctx: TRPCContext,
+  userId: string,
+  organizationId: number,
+): Promise<void> {
+  const [removedUser] = await ctx.db
+    .select({ activeOrganizationId: users.activeOrganizationId })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (removedUser?.activeOrganizationId !== organizationId) return;
+
+  const [next] = await ctx.db
+    .select({ organizationId: organizationMembers.organizationId })
+    .from(organizationMembers)
+    .where(eq(organizationMembers.userId, userId))
+    .limit(1);
+
+  await ctx.db
+    .update(users)
+    .set(
+      next
+        ? { activeOrganizationId: next.organizationId }
+        : { usageMode: "personal", activeOrganizationId: null },
+    )
+    .where(eq(users.id, userId));
+}
+
 /** Hash over the plan minus its own embedded hash, as the other agents do. */
 function hashPlan(plan: OrgAdminDraft): string {
   const { planHash: _embedded, ...rest } = plan;
@@ -573,7 +607,10 @@ export const a5OrgAdmin = {
     // ---- removals
     for (const op of plan.removals) {
       const me = await caller(op.organizationId);
-      if (!me?.canKickMembers) {
+      // As `organization.removeMember`: the flag and the admin role. A member
+      // given `canKickMembers` on a custom role keeps the role "member", and
+      // the dialog refuses them; the agent must not be the way around it.
+      if (me?.role !== "admin" || !me.canKickMembers) {
         results.refused.push(
           `${op.targetName}: you no longer have permission to remove members from that organization.`,
         );
@@ -624,6 +661,7 @@ export const a5OrgAdmin = {
 
       if (removed[0]) {
         results.membersRemoved += 1;
+        await moveOffOrganization(input.ctx, op.targetUserId, op.organizationId);
         await noticeMemberRemoved({
           db,
           organizationId: op.organizationId,
