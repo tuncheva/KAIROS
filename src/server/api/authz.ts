@@ -18,6 +18,12 @@
  *   write  — project owner, any member of the project's organization, or a
  *            collaborator whose permission is "write".
  *
+ * "Owner" means the creator of a personal project, or the creator of an
+ * organization project *while still a member of that organization*. A project
+ * made inside an organization belongs to it: someone removed from the
+ * organization keeps nothing there through having created it. An explicit
+ * collaborator grant is separate and outlives a membership.
+ *
  * `assertProjectAccess` answers "may this caller see or touch the project at
  * all". It is deliberately coarse. Individual mutations additionally require a
  * specific capability, which is what `assertProjectPermission` is for:
@@ -47,6 +53,7 @@ import type { MemberPermissionFlags, PermissionFlag } from "~/lib/permissions";
 import type { TRPCContext } from "~/server/api/trpc";
 import {
   organizationMembers,
+  organizations,
   projectCollaborators,
   projects,
   type Project,
@@ -76,6 +83,11 @@ export interface Membership extends MemberPermissionFlags {
 
 export interface ProjectAccess {
   project: Project;
+  /**
+   * The caller created the project and that still counts: always for a
+   * personal project, and for an organization project only while the caller
+   * is a member of the organization.
+   */
   isOwner: boolean;
   isOrgMember: boolean;
   /**
@@ -119,8 +131,6 @@ export async function getProjectAccess(
     throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
   }
 
-  const isOwner = project.createdById === userId;
-
   let membership: Membership | null = null;
   if (project.organizationId !== null) {
     const [row] = await ctx.db
@@ -135,6 +145,11 @@ export async function getProjectAccess(
       .limit(1);
     membership = row ?? null;
   }
+
+  // Ownership of an organization project lapses with the membership.
+  const isOwner =
+    project.createdById === userId &&
+    (project.organizationId === null || membership !== null);
 
   const [collaboration] = await ctx.db
     .select({ permission: projectCollaborators.permission })
@@ -157,6 +172,23 @@ export async function getProjectAccess(
 }
 
 /**
+ * Whether an already-resolved access allows `action` — the decision
+ * `assertProjectAccess` enforces, for callers that also report it to the UI.
+ */
+export function projectAccessAllows(
+  access: ProjectAccess,
+  action: ProjectAction,
+): boolean {
+  return (
+    access.isOwner ||
+    access.isOrgMember ||
+    (action === "read"
+      ? access.collaboratorPermission !== null
+      : access.collaboratorPermission === "write")
+  );
+}
+
+/**
  * Assert that the caller may perform `action` on `projectId`, and return the
  * project so callers don't need a second query.
  *
@@ -170,14 +202,7 @@ export async function assertProjectAccess(
 ): Promise<Project> {
   const access = await getProjectAccess(ctx, projectId);
 
-  const allowed =
-    access.isOwner ||
-    access.isOrgMember ||
-    (action === "read"
-      ? access.collaboratorPermission !== null
-      : access.collaboratorPermission === "write");
-
-  if (!allowed) {
+  if (!projectAccessAllows(access, action)) {
     throw new TRPCError({
       code: "FORBIDDEN",
       message:
@@ -321,6 +346,62 @@ export async function assertProjectPermission(
   }
 
   return access.project;
+}
+
+/**
+ * Assert that the caller owns `projectId` (see `ProjectAccess.isOwner`) and,
+ * inside an organization, also holds `flag`: the columns are the authority
+ * there, ownership included.
+ *
+ * For actions only the owner may take, such as managing collaborators. A raw
+ * `createdById` comparison here let someone removed from the organization keep
+ * adding people to a project the organization owns.
+ *
+ * @throws TRPCError NOT_FOUND when the project does not exist.
+ * @throws TRPCError FORBIDDEN with `notOwnerMessage` when the caller is not the
+ *   owner, or the missing-flag message when the flag is lacking.
+ */
+export async function assertProjectOwner(
+  ctx: TRPCContext,
+  projectId: number,
+  flag: PermissionFlag,
+  notOwnerMessage: string,
+): Promise<Project> {
+  const access = await getProjectAccess(ctx, projectId);
+
+  if (!access.isOwner) {
+    throw new TRPCError({ code: "FORBIDDEN", message: notOwnerMessage });
+  }
+  if (!accessAllowsFlag(access, flag)) {
+    denyMissingFlag(flag);
+  }
+
+  return access.project;
+}
+
+/**
+ * The owner-or-admin override some task actions allow beside the flags (hard
+ * removal from the timeline, rewriting a completion note): the project's owner,
+ * or an admin of its organization — its creator counts as one — who is still a
+ * member.
+ */
+export async function hasOwnerOverride(
+  ctx: TRPCContext,
+  access: ProjectAccess,
+): Promise<boolean> {
+  if (access.isOwner) return true;
+
+  const membership = access.membership;
+  const organizationId = access.project.organizationId;
+  if (!membership || organizationId === null) return false;
+  if (membership.role === "admin") return true;
+
+  const [organization] = await ctx.db
+    .select({ createdById: organizations.createdById })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+  return organization?.createdById === requireUserId(ctx);
 }
 
 /**

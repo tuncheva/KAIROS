@@ -7,7 +7,11 @@ import {
 } from "~/server/api/trpc";
 import {
   assertOrgPermission,
+  assertProjectOwner,
   assertProjectPermission,
+  getProjectAccess,
+  hasOwnerOverride,
+  projectAccessAllows,
   projectPermissionAllows,
 } from "~/server/api/authz";
 import { projects, tasks, projectCollaborators, users, organizationMembers } from "~/server/db/schema";
@@ -376,15 +380,10 @@ export const projectRouter = createTRPCRouter({
   getById: protectedProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ ctx, input }) => {
-     
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.id));
-
-      if (!project) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-      }
+      // The shared rule (`~/server/api/authz`), not a copy of it: the creator of
+      // an organization project counts as its owner only while still a member.
+      const access = await getProjectAccess(ctx, input.id);
+      const project = access.project;
 
       if (process.env.NODE_ENV !== "production") {
         log.debug("Fetching project:", {
@@ -394,48 +393,7 @@ export const projectRouter = createTRPCRouter({
         });
       }
 
-      
-
-      const isOwner = project.createdById === ctx.session.user.id;
-      
-      
-      let hasOrgAccess = false;
-      let isOrgMember = false;
-      let isOrgAdmin = false;
-      if (project.organizationId) {
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id)
-            )
-          );
-        hasOrgAccess = !!membership;
-        isOrgMember = !!membership;
-        isOrgAdmin = membership?.role === "admin";
-        if (process.env.NODE_ENV !== "production") {
-          log.debug("org access resolved", { hasOrgAccess, viaMembership: !!membership });
-        }
-      }
-
-      
-      const [collaboration] = await ctx.db
-        .select()
-        .from(projectCollaborators)
-        .where(
-          and(
-            eq(projectCollaborators.projectId, input.id),
-            eq(projectCollaborators.collaboratorId, ctx.session.user.id)
-          )
-        );
-
-      if (process.env.NODE_ENV !== "production") {
-        log.debug("Access check:", { isOwner, hasOrgAccess, isCollaborator: !!collaboration });
-      }
-
-      if (!isOwner && !collaboration && !hasOrgAccess) {
+      if (!projectAccessAllows(access, "read")) {
         throw new TRPCError({ code: "FORBIDDEN", message: "Access denied - You don't have permission to view this project" });
       }
 
@@ -556,7 +514,7 @@ export const projectRouter = createTRPCRouter({
       }
 
       
-      const hasWriteAccess = isOwner || isOrgMember || (collaboration?.permission === "write");
+      const hasWriteAccess = projectAccessAllows(access, "write");
 
       /*
        * The two ways a task can be removed, answered here rather than guessed
@@ -585,7 +543,7 @@ export const projectRouter = createTRPCRouter({
         tasks: formattedTasks,
         userHasWriteAccess: hasWriteAccess,
         userCanDeleteTasks: canDeleteTasks,
-        userCanDiscardTasks: isOwner || isOrgAdmin,
+        userCanDiscardTasks: await hasOwnerOverride(ctx, access),
       };
     }),
 
@@ -599,18 +557,14 @@ export const projectRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-        const [project] = await ctx.db
-          .select()
-          .from(projects)
-          .where(eq(projects.id, input.projectId));
-
-        if (!project) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Project not found. Please refresh and try again." });
-        }
-
-        if (project.createdById !== ctx.session.user.id) {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Only the project owner can add collaborators." });
-        }
+        // Granting outside access to an organization's project is the owner's
+        // call only while they are still a member with `canEditProjects`.
+        const project = await assertProjectOwner(
+          ctx,
+          input.projectId,
+          "canEditProjects",
+          "Only the project owner can add collaborators.",
+        );
 
         const [owner] = await ctx.db
           .select({
@@ -694,14 +648,12 @@ export const projectRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.projectId));
-
-      if (project?.createdById !== ctx.session.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Only project owner can remove collaborators" });
-      }
+      const project = await assertProjectOwner(
+        ctx,
+        input.projectId,
+        "canEditProjects",
+        "Only project owner can remove collaborators",
+      );
 
       const removed = await ctx.db
         .delete(projectCollaborators)
@@ -737,14 +689,12 @@ export const projectRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.projectId));
-
-      if (project?.createdById !== ctx.session.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Only project owner can update permissions" });
-      }
+      const project = await assertProjectOwner(
+        ctx,
+        input.projectId,
+        "canEditProjects",
+        "Only project owner can update permissions",
+      );
 
       const [previous] = await ctx.db
         .select({ permission: projectCollaborators.permission })
