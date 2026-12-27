@@ -184,23 +184,47 @@ function isHttpsRequest(req: NextRequest): boolean {
 }
 
 /**
- * Send a signed-out visitor to `/` to sign in.
+ * Send a signed-out visitor to `/` to sign in, with the page they asked for —
+ * query included — in `callbackUrl`.
  *
- * A *relative* `Location`, resolved by the browser against the address it is
- * actually on. `req.nextUrl` carries the host the server was handed, and behind
- * a reverse proxy that forwards `Host: localhost:3000` an absolute redirect built
- * from it sent visitors of the public domain to localhost.
+ * The `Location` has to be absolute. Next runs this function inside its own
+ * adapter, which parses a redirect with `new URL(location)` and no base, so the
+ * relative `/?callbackUrl=…` this used to send threw `TypeError: Invalid URL`
+ * and every signed-out request for a page ended in a 500 instead of the sign-in
+ * screen.
+ *
+ * The origin is `req.nextUrl.origin`, which is the server's own address
+ * (`http://<HOSTNAME>:<PORT>`), not the `Host` header. That is what keeps a
+ * reverse proxy safe: Next's router rewrites a redirect to its own origin back
+ * into a path before the response leaves the server, so the browser still gets
+ * a relative `Location` and resolves it against the public domain it is on.
  */
-function redirectToSignIn(pathname: string, search: string): NextResponse {
-  const params = new URLSearchParams({ callbackUrl: pathname + search });
-  return new NextResponse(null, {
-    status: 307,
-    headers: { Location: `/?${params.toString()}` },
-  });
+function redirectToSignIn(req: NextRequest): NextResponse {
+  const { pathname, search } = req.nextUrl;
+  const target = new URL("/", req.nextUrl.origin);
+  target.searchParams.set("callbackUrl", pathname + search);
+  return NextResponse.redirect(target, 307);
+}
+
+/**
+ * Whether the path is an API route rather than a page.
+ *
+ * An API caller is a `fetch` or `EventSource`, not a person at an address bar.
+ * Sent to the sign-in page it would follow the redirect and get HTML where it
+ * expects JSON — a `POST /api/ai/chat` even turns into a `POST /` — so it is
+ * answered with the 401 the route handlers give for a session that fails
+ * `auth()`.
+ */
+function isApiPath(pathname: string): boolean {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+function unauthorized(): NextResponse {
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 }
 
 export default function proxy(req: NextRequest) {
-  const { pathname, search } = req.nextUrl;
+  const { pathname } = req.nextUrl;
   const nonce = generateNonce();
   const https = isHttpsRequest(req);
 
@@ -225,7 +249,8 @@ export default function proxy(req: NextRequest) {
     req.cookies.has(SESSION_COOKIE) || req.cookies.has(SECURE_SESSION_COOKIE);
 
   if (!hasSession) {
-    return withSecurityHeaders(redirectToSignIn(pathname, search), nonce, https);
+    const response = isApiPath(pathname) ? unauthorized() : redirectToSignIn(req);
+    return withSecurityHeaders(response, nonce, https);
   }
 
   return proceed();
