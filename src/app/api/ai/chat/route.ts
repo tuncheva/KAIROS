@@ -48,6 +48,11 @@ import {
   isUserReasoningEffort,
   withUserReasoningEffort,
 } from "~/server/llm/core/effortScope";
+import {
+  INTERACTIVE_RUN,
+  RunBudget,
+  RunBudgetExceededError,
+} from "~/server/llm/core/runBudget";
 import { UsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
 import type { TargetAgent } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 import {
@@ -61,6 +66,23 @@ import {
 // turn needs; this route must not be pushed onto an edge runtime.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/**
+ * The turn's own ceiling is 150 s (ADR-0011, `INTERACTIVE_RUN`); the rest is
+ * room for the title and summary that run after the response. A platform
+ * hint — the custom Node server ignores it, a serverless host does not.
+ */
+export const maxDuration = 180;
+
+/**
+ * How often an idle stream says it is still alive.
+ *
+ * A turn can be silent for long stretches — reasoning, a slow provider, a
+ * backoff — and a proxy in front of Node cuts a connection that has read
+ * nothing for a while (nginx's default is 60 s), leaving the user with "the
+ * connection closed" while the server kept working. An SSE comment line is
+ * ignored by every client, including ours.
+ */
+const HEARTBEAT_MS = 15_000;
 
 const log = createLogger("api.ai.chat");
 
@@ -213,6 +235,13 @@ export async function POST(request: Request) {
    */
   const meter = new UsageMeter();
 
+  /**
+   * ADR-0011's ceilings for the turn: 16 model calls and 150 s, every call
+   * inside it — sub-agents included — charged and bounded. Its signal aborts
+   * at the deadline or when the client goes away.
+   */
+  const budget = new RunBudget(INTERACTIVE_RUN, request.signal);
+
   // Registered before the stream runs, executed after it finishes. None of this
   // is anything the user can see, and `ensureTitle` and `maybeSummarize` are
   // model calls of their own, so none of it belongs in front of the answer.
@@ -303,28 +332,40 @@ export async function POST(request: Request) {
         }
       };
 
+      const heartbeat = setInterval(() => {
+        if (closed || request.signal.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(": ping\n\n"));
+        } catch {
+          closed = true;
+        }
+      }, HEARTBEAT_MS);
+
       try {
         send("start", { conversationId });
 
-        const result = await meter.run(() =>
-          withUserReasoningEffort(effort, () =>
-            runAgentTurn({
-              ctx,
-              message,
-              scope: projectId ? { projectId } : undefined,
-              conversationHistory: history,
-              conversationSummary: summary,
-              pageContext,
-              priorTaskDraftId,
-              pinnedAgent,
-              signal: request.signal,
-              onToolCall: (name) => send("tool_call", { name }),
-              onSubAgent: (agent) => send("sub_agent", { agent }),
-              // G-1: the answer arrives as text while the rest of the object
-              // is still being generated. The `result` event still carries the
-              // whole validated object — this is the same bytes, seen earlier.
-              onAnswerDelta: (text) => send("answer_delta", { text }),
-            }),
+        const result = await budget.run(() =>
+          meter.run(() =>
+            withUserReasoningEffort(effort, () =>
+              runAgentTurn({
+                ctx,
+                message,
+                scope: projectId ? { projectId } : undefined,
+                conversationHistory: history,
+                conversationSummary: summary,
+                pageContext,
+                priorTaskDraftId,
+                pinnedAgent,
+                signal: budget.signal,
+                onToolCall: (name) => send("tool_call", { name }),
+                onSubAgent: (agent) => send("sub_agent", { agent }),
+                // G-1: the answer arrives as text while the rest of the
+                // object is still being generated. The `result` event still
+                // carries the whole validated object — the same bytes, seen
+                // earlier.
+                onAnswerDelta: (text) => send("answer_delta", { text }),
+              }),
+            ),
           ),
         );
 
@@ -348,9 +389,12 @@ export async function POST(request: Request) {
               : "The assistant failed to answer.",
           // Lets the client show its own localised "try again later" instead of
           // an English message, when every model in the chain is down.
-          ...(err instanceof LlmUnavailableError ? { code: err.code } : {}),
+          ...(err instanceof LlmUnavailableError || err instanceof RunBudgetExceededError
+            ? { code: err.code }
+            : {}),
         });
       } finally {
+        clearInterval(heartbeat);
         closed = true;
         try {
           controller.close();

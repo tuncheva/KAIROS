@@ -42,6 +42,7 @@ import { env } from "~/env";
 import { createLogger } from "~/server/logger";
 import { currentUserReasoningEffort } from "./effortScope";
 import { resolveLlmConfig, type ResolvedLlmLane } from "./providers";
+import { anySignal, chargeModelCall, currentRunSignal } from "./runBudget";
 import { recordModelCall } from "./usageMeter";
 
 const log = createLogger("llm");
@@ -1183,6 +1184,18 @@ function postCompletion(
   });
 }
 
+/**
+ * Charge the call to the agent run it is part of (ADR-0011), and bound it by
+ * the run's deadline even when the caller passed no signal of its own — a
+ * sub-agent deep in a turn is the usual case.
+ */
+function withinRun(req: ChatRequest): ChatRequest {
+  chargeModelCall();
+  const runSignal = currentRunSignal();
+  if (!runSignal || runSignal === req.signal) return req;
+  return { ...req, signal: anySignal([req.signal, runSignal]) };
+}
+
 /** Report a finished call to the turn's usage meter, if one is running. */
 function meter(model: string, usage: ChatUsage | undefined, purpose: string | undefined): void {
   recordModelCall({
@@ -1294,8 +1307,9 @@ async function singleCompletion(
  *
  * Pinning `req.model` skips the chain and uses only that model.
  */
-export async function chatCompletion(req: ChatRequest): Promise<ChatResponse> {
+export async function chatCompletion(request: ChatRequest): Promise<ChatResponse> {
   assertConfigured();
+  const req = withinRun(request);
 
   const skipLanes = new Set<Candidate["lane"]>();
   let lastError: unknown;
@@ -1441,9 +1455,10 @@ class ToolCallAccumulator {
  * without showing the user the answer twice.
  */
 export async function* streamCompletion(
-  req: ChatRequest,
+  request: ChatRequest,
 ): AsyncGenerator<StreamEvent, void, undefined> {
   assertConfigured();
+  const req = withinRun(request);
 
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const skipLanes = new Set<Candidate["lane"]>();

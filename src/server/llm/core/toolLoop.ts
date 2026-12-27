@@ -42,6 +42,7 @@ import {
 } from "./modelClient";
 import { createPlainTextFilter } from "~/server/llm/core/plainText";
 import { currentUserReasoningEffort } from "./effortScope";
+import { MAX_TOOL_CALLS_PER_STEP, TOOL_TIMEOUT_MS } from "./runBudget";
 import { createSummaryStream } from "./summaryStream";
 
 const log = createLogger("llm.toolLoop");
@@ -169,6 +170,20 @@ function serializeResult(value: unknown): string {
  *
  * Never throws: every failure becomes a message the model can read and react to.
  */
+class ToolTimeoutError extends Error {}
+
+/**
+ * ADR-0011: 10 s per tool. The work itself is not cancelled — a query already
+ * sent finishes on its own — but the turn stops waiting for it.
+ */
+function withToolTimeout<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new ToolTimeoutError()), TOOL_TIMEOUT_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function executeToolCall(
   opts: ToolLoopOptions,
   call: ToolCall,
@@ -227,11 +242,18 @@ async function executeToolCall(
   }
 
   try {
-    const result = await tool.execute(opts.ctx, validated.data as never);
+    const result = await withToolTimeout(tool.execute(opts.ctx, validated.data as never));
     const serialized = serializeResult(result);
     cache.set(cacheKey, serialized);
     return reply(serialized, true);
   } catch (err) {
+    if (err instanceof ToolTimeoutError) {
+      log.warn("tool timed out", { tool: call.name, timeoutMs: TOOL_TIMEOUT_MS });
+      return reply(
+        `Error: "${call.name}" did not answer within ${String(TOOL_TIMEOUT_MS / 1000)} s and was stopped. Answer from what you already know, or tell the user you could not look it up.`,
+        false,
+      );
+    }
     // Authorization failures land here. Tell the model it cannot have the record
     // without leaking whether it exists — the tools already fail closed.
     if (err instanceof TRPCError) {
@@ -387,8 +409,14 @@ export async function runToolLoop(
     // Results are appended in the model's original order regardless of which
     // finished first: the tool messages must line up with the tool_call ids in
     // the preceding assistant message.
-    for (let i = 0; i < response.toolCalls.length; i += TOOL_CONCURRENCY) {
-      const batch = response.toolCalls.slice(i, i + TOOL_CONCURRENCY);
+    // ADR-0011: at most eight tool calls from one model turn. The rest are
+    // answered, not dropped — every tool_call id needs its tool message — and
+    // the model can ask again on the next hop if it still needs them.
+    const runnable = response.toolCalls.slice(0, MAX_TOOL_CALLS_PER_STEP);
+    const refused = response.toolCalls.slice(MAX_TOOL_CALLS_PER_STEP);
+
+    for (let i = 0; i < runnable.length; i += TOOL_CONCURRENCY) {
+      const batch = runnable.slice(i, i + TOOL_CONCURRENCY);
 
       const settled = await Promise.all(
         batch.map(async (call) => {
@@ -403,6 +431,21 @@ export async function runToolLoop(
         messages.push(message);
         log.debug("tool call", { tool: call.name, ok, durationMs });
       }
+    }
+
+    for (const call of refused) {
+      toolCallsMade.push({ name: call.name, ok: false, durationMs: 0 });
+      messages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: `Error: only ${String(MAX_TOOL_CALLS_PER_STEP)} tool calls run per step; this one was not. Ask for it again if you still need it.`,
+      });
+    }
+    if (refused.length > 0) {
+      log.warn("model asked for more tool calls than one step runs", {
+        purpose: opts.purpose,
+        requested: response.toolCalls.length,
+      });
     }
   }
 

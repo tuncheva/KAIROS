@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 
@@ -96,7 +96,51 @@ function toolReplies(result: Awaited<ReturnType<typeof runToolLoop>>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Queued one-off replies must not leak into the next test when one fails.
+  chatCompletion.mockReset();
   listTasks.mockResolvedValue([{ id: 1, title: "Ship it" }]);
+});
+
+describe("runToolLoop — ADR-0011 tool ceilings", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("runs at most eight tool calls from one step and answers the rest", async () => {
+    chatCompletion
+      .mockResolvedValueOnce({
+        ...toolTurn("listTasks", {}),
+        toolCalls: Array.from({ length: 9 }, (_, i) => ({
+          id: `c${String(i)}`,
+          name: "listTasks",
+          arguments: JSON.stringify({ projectId: i }),
+        })),
+      })
+      .mockResolvedValueOnce(answerTurn("done"));
+
+    const result = await run();
+
+    expect(listTasks).toHaveBeenCalledTimes(8);
+    const replies = toolReplies(result);
+    expect(replies).toHaveLength(9);
+    expect(replies[8]).toMatch(/only 8 tool calls run per step/);
+  });
+
+  it("gives up on a tool after ten seconds", async () => {
+    vi.useFakeTimers();
+    listTasks.mockImplementation(() => new Promise(() => undefined));
+    chatCompletion
+      .mockResolvedValueOnce(toolTurn("listTasks", { projectId: 7 }))
+      .mockResolvedValueOnce(answerTurn("could not look it up"));
+
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await pending;
+
+    expect(result.content).toBe("could not look it up");
+    expect(toolReplies(result)[0]).toMatch(/did not answer within 10 s/);
+    expect(result.toolCallsMade[0]).toMatchObject({ name: "listTasks", ok: false });
+  });
 });
 
 describe("runToolLoop", () => {

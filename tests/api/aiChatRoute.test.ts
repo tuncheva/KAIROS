@@ -260,3 +260,57 @@ describe("POST /api/ai/chat — the client hanging up", () => {
     expect(error).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * A turn could be silent for minutes — reasoning, a slow provider, a backoff —
+ * and had no ceiling of its own. A proxy in front of Node cuts a connection
+ * that reads nothing for 60 s, so the user saw "the connection closed" while
+ * the server kept working.
+ */
+describe("POST /api/ai/chat — a long turn", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps an idle stream alive with a comment line every 15 s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let finish!: () => void;
+    runAgentTurn.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(turnResult("Готово."));
+        }),
+    );
+
+    const res = await POST(chatRequest({ message: "Мисли дълго" }));
+    const text = res.text();
+    await vi.advanceTimersByTimeAsync(31_000);
+    finish();
+
+    const body = await text;
+    expect(body.match(/^: ping$/gm)).toHaveLength(2);
+    expect(events(body).map((e) => e.event)).toEqual(["start", "result"]);
+  });
+
+  it("ends a turn at 150 s with a code the client can translate", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    runAgentTurn.mockImplementation(
+      (input: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          input.signal.addEventListener("abort", () => reject(input.signal.reason as Error));
+        }),
+    );
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const res = await POST(chatRequest({ message: "Мисли безкрайно" }));
+    const text = res.text();
+    await vi.advanceTimersByTimeAsync(150_000);
+
+    const last = events(await text).at(-1);
+    expect(last).toMatchObject({ event: "error", data: { code: "AI_BUDGET_EXCEEDED" } });
+    await runAfter();
+    const roles = appendMessage.mock.calls.map((c) => ((c as unknown[])[1] as { role: string }).role);
+    expect(roles).toEqual(["user"]);
+    error.mockRestore();
+  });
+});

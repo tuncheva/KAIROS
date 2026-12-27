@@ -495,6 +495,64 @@ describe("modelClient — Gemini thought signatures", () => {
 });
 
 /**
+ * ADR-0011: an interactive run makes at most 16 model calls in at most 150 s,
+ * checked before each call. The only bounds used to be per call, so a turn
+ * had no upper limit at all.
+ */
+describe("modelClient — the run budget", () => {
+  it("refuses the call past the ceiling without sending it", async () => {
+    const { RunBudget, RunBudgetExceededError } = await import("~/server/llm/core/runBudget");
+    // A fresh body each time: one Response can only be read once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+    const budget = new RunBudget({ maxModelCalls: 2, maxDurationMs: 60_000 });
+
+    const third = budget.run(async () => {
+      await chatCompletion({ messages: USER });
+      await chatCompletion({ messages: USER });
+      return chatCompletion({ messages: USER });
+    });
+
+    await expect(third).rejects.toBeInstanceOf(RunBudgetExceededError);
+    await expect(third).rejects.toMatchObject({ code: "AI_BUDGET_EXCEEDED", ceiling: "calls" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a call at the run's deadline, even one given no signal", async () => {
+    vi.useFakeTimers();
+    const { RunBudget } = await import("~/server/llm/core/runBudget");
+    // A provider that accepted the request and never answers.
+    fetchMock.mockImplementation(
+      // The untyped `vi.fn()` expects a void return; fetch's is a Promise.
+      // eslint-disable-next-line @typescript-eslint/no-misused-promises
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error));
+        }),
+    );
+    const budget = new RunBudget({ maxModelCalls: 16, maxDurationMs: 5_000 });
+
+    const pending = budget.run(() => chatCompletion({ messages: USER }));
+    const outcome = expect(pending).rejects.toMatchObject({
+      code: "AI_BUDGET_EXCEEDED",
+      ceiling: "time",
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+
+    // Not a slow model to fail over from: nobody gets a second try.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(budget.timedOut).toBe(true);
+  });
+
+  it("charges nothing outside a run", async () => {
+    // A fresh body each time: one Response can only be read once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+    for (let i = 0; i < 20; i++) await chatCompletion({ messages: USER });
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+  });
+});
+
+/**
  * The assistant row has columns for the model and the tokens, and nothing
  * filled them: each call's usage stopped here. Every finished call now reports
  * to the turn's meter, with the model the provider says served it.
