@@ -5,6 +5,8 @@ import { createHarness, describeIntegration, makeUser, type Harness } from "./ha
 import type { TRPCContext } from "~/server/api/trpc";
 import { agentNotesVaultDrafts, stickyNotes } from "~/server/db/schema";
 import { a3NotesVault, noteContentHash } from "~/server/llm/orchestrator/a3NotesVault";
+import { undoNoteApply } from "~/server/llm/undo";
+import { decryptContent } from "~/server/security/encryption";
 import { computePlanHash } from "~/server/llm/orchestrator/shared";
 import { NotesVaultDraftSchema } from "~/server/llm/schemas/a3NotesVaultSchemas";
 
@@ -41,6 +43,23 @@ describeIntegration("A3 apply writes only over the text it was drafted from", ()
       .from(stickyNotes)
       .where(eq(stickyNotes.id, id));
     return row?.content;
+  }
+
+  async function row(id: number) {
+    const [r] = await h.db.select().from(stickyNotes).where(eq(stickyNotes.id, id));
+    return r!;
+  }
+
+  /** Lock a note the way the notes screen does, which encrypts its body. */
+  async function lock(id: number, password: string) {
+    await h.caller(userId).note.setPassword({ noteId: id, password });
+  }
+
+  /** The note is still locked and its body still opens with the password. */
+  async function expectStillLocked(id: number, password: string, plaintext: string) {
+    const r = await row(id);
+    expect(r.passwordHash).toBeTruthy();
+    expect(decryptContent(r.content, password, r.passwordSalt!)).toBe(plaintext);
   }
 
   /** Store a draft as the draft step would, then confirm and apply it. */
@@ -153,5 +172,86 @@ describeIntegration("A3 apply writes only over the text it was drafted from", ()
     expect(res.results.updatedNoteIds).toEqual([]);
     expect(res.results.blockedNoteIds).toEqual([row!.id]);
     expect(await contentOf(row!.id)).toBe("Theirs");
+  });
+
+  it("never writes plaintext into a locked note, even from a draft that matches it", async () => {
+    const id = await note("Bank PIN hints");
+    await lock(id, "4821");
+    // A draft made from the stored column — ciphertext — so the text check alone
+    // would pass. The lock is what has to stop it.
+    const stored = (await row(id)).content;
+
+    const res = await draftConfirmApply([
+      {
+        type: "update",
+        noteId: id,
+        nextContent: "Overwritten in the clear",
+        requiresUnlocked: false,
+        baseContentHash: noteContentHash(stored),
+      },
+    ]);
+
+    expect(res.results.updatedNoteIds).toEqual([]);
+    expect(res.results.blockedNoteIds).toEqual([id]);
+    await expectStillLocked(id, "4821", "Bank PIN hints");
+  });
+
+  it("blocks an update when the note is locked between draft and apply", async () => {
+    const id = await note("Trip budget");
+
+    const res = await draftConfirmApply(
+      [
+        {
+          type: "update",
+          noteId: id,
+          nextContent: "Trip budget\nFlights: 300",
+          requiresUnlocked: false,
+          baseContentHash: noteContentHash("Trip budget"),
+        },
+      ],
+      () => lock(id, "1234"),
+    );
+
+    expect(res.results.blockedNoteIds).toEqual([id]);
+    await expectStillLocked(id, "1234", "Trip budget");
+  });
+
+  it("does not undo into a note that was locked after the change", async () => {
+    const id = await note("v1");
+    let draftId = "";
+    const plan = NotesVaultDraftSchema.parse({
+      agentId: "notes_vault",
+      summary: "Edit.",
+      operations: [
+        {
+          type: "update",
+          noteId: id,
+          nextContent: "v2",
+          requiresUnlocked: false,
+          baseContentHash: noteContentHash("v1"),
+        },
+      ],
+    });
+    const { planHash: _ignored, ...unhashed } = plan;
+    const planHash = computePlanHash(unhashed);
+    draftId = `a3_undo_${Date.now()}`;
+    await h.db.insert(agentNotesVaultDrafts).values({
+      id: draftId,
+      userId,
+      message: "edit",
+      planJson: JSON.stringify({ ...plan, planHash }),
+      planHash,
+      status: "draft",
+    });
+    const { confirmationToken } = await a3NotesVault.notesVaultConfirm({ ctx: ctx(), draftId });
+    const applied = await a3NotesVault.notesVaultApply({ ctx: ctx(), draftId, confirmationToken });
+    expect(applied.results.updatedNoteIds).toEqual([id]);
+
+    await lock(id, "9090");
+    const undone = await undoNoteApply(ctx(), userId, draftId);
+
+    expect(undone.undone.notesRestored).toBe(0);
+    expect(undone.notReversed.join(" ")).toMatch(/locked/);
+    await expectStillLocked(id, "9090", "v2");
   });
 });

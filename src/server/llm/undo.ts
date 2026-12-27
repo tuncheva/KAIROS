@@ -27,7 +27,7 @@
 import "server-only";
 
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import type { TRPCContext } from "~/server/api/trpc";
 import { assertProjectAccess } from "~/server/api/authz";
@@ -95,16 +95,25 @@ function describeIrreversible(input: {
   deleted: number;
   truncated: boolean;
   noun: string;
+  /** Edits left alone because the note was locked after the change. */
+  locked?: number;
 }): string[] {
   const out: string[] = [];
+  const locked = input.locked ?? 0;
 
   if (input.truncated) {
     out.push(
       `This plan changed too many ${input.noun} to record their previous contents, so the edits can't be rolled back.`,
     );
-  } else if (input.unrestoredEdits > 0) {
+  } else if (input.unrestoredEdits - locked > 0) {
     out.push(
-      `${String(input.unrestoredEdits)} ${input.noun} were edited before change history was kept, so I can't restore them.`,
+      `${String(input.unrestoredEdits - locked)} ${input.noun} were edited before change history was kept, so I can't restore them.`,
+    );
+  }
+
+  if (locked > 0) {
+    out.push(
+      `${String(locked)} ${input.noun} were locked with a password after the change, so I left them as they are. Unlock them in Notes to edit them.`,
     );
   }
 
@@ -297,6 +306,7 @@ export async function undoNoteApply(
 
   const before = parseBeforeImage(applyRow.beforeJson);
   let notesRestored = 0;
+  let notesLocked = 0;
 
   if (before && !before.truncated) {
     for (const snapshot of before.notes ?? []) {
@@ -313,11 +323,23 @@ export async function undoNoteApply(
           and(
             eq(stickyNotes.id, snapshot.id),
             eq(stickyNotes.createdById, userId),
+            // The snapshot is plaintext. A note locked since the apply holds
+            // ciphertext now, and writing the snapshot over it would strip the
+            // encryption and leave a row every read path fails to decrypt.
+            isNull(stickyNotes.passwordHash),
           ),
         )
         .returning({ id: stickyNotes.id });
 
       notesRestored += restored.length;
+      if (restored.length === 0) {
+        const [row] = await ctx.db
+          .select({ passwordHash: stickyNotes.passwordHash })
+          .from(stickyNotes)
+          .where(and(eq(stickyNotes.id, snapshot.id), eq(stickyNotes.createdById, userId)))
+          .limit(1);
+        if (row?.passwordHash) notesLocked++;
+      }
     }
   }
 
@@ -328,6 +350,7 @@ export async function undoNoteApply(
       deleted: deletedNoteIds.size,
       truncated: Boolean(before?.truncated),
       noun: "notes",
+      locked: notesLocked,
     }),
   };
 }

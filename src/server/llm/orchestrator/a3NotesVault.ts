@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { buildBeforeImage } from "~/server/llm/beforeImage";
 
@@ -487,12 +487,13 @@ export const a3NotesVault = {
       ),
     ];
 
-    const beforeNotes = touchedNoteIds.length
+    const touchedRows = touchedNoteIds.length
       ? await input.ctx.db
           .select({
             id: stickyNotes.id,
             title: stickyNotes.title,
             content: stickyNotes.content,
+            passwordHash: stickyNotes.passwordHash,
           })
           .from(stickyNotes)
           .where(
@@ -503,8 +504,10 @@ export const a3NotesVault = {
           )
       : [];
 
-    const beforeImage = buildBeforeImage({ notes: beforeNotes });
-    const beforeById = new Map(beforeNotes.map((n) => [n.id, n]));
+    const beforeImage = buildBeforeImage({
+      notes: touchedRows.map(({ id, title, content }) => ({ id, title, content })),
+    });
+    const beforeById = new Map(touchedRows.map((n) => [n.id, n]));
 
     for (const op of plan.operations) {
       if (op.type === "create") {
@@ -521,18 +524,21 @@ export const a3NotesVault = {
       }
 
       if (op.type === "update") {
-        if (op.requiresUnlocked && !unlockedIds.has(op.noteId)) {
-          blockedNoteIds.push(op.noteId);
-          continue;
-        }
-
         // Written only over the exact text the draft was made from. A plan
         // without the hash predates that rule — drafted blind — and a note that
         // changed since the draft would lose the newer edit, so both are blocked.
+        //
+        // And never into a locked note, whatever the draft says, read fresh
+        // here and again in the UPDATE. Its content column holds ciphertext:
+        // writing plaintext there removed the encryption and bricked the note,
+        // since every read path then decrypts it (the bug `note.update` refuses
+        // for the same reason). The agent has no password to encrypt with, so
+        // a locked note is edited in Notes, not here.
         const current = beforeById.get(op.noteId);
         if (
           !op.baseContentHash ||
           !current ||
+          current.passwordHash ||
           noteContentHash(current.content) !== op.baseContentHash
         ) {
           blockedNoteIds.push(op.noteId);
@@ -546,6 +552,7 @@ export const a3NotesVault = {
             and(
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
+              isNull(stickyNotes.passwordHash),
               contentHashIs(op.baseContentHash),
             ),
           )
