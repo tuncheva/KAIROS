@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, Lock, Plus, Wrench } from "~/components/ui/icons";
+import { ChevronRight, Wrench } from "~/components/ui/icons";
 import { useTranslations } from "next-intl";
 
 import type { AgentSummary } from "./types";
@@ -10,8 +10,12 @@ interface Props {
   agent: AgentSummary | null;
   /** Tool names the current turn called, in order. */
   used: string[];
-  /** From `billing.entitlements`. Everything is granted today. */
-  canAddCustomTools: boolean;
+  /**
+   * From `billing.entitlements`. Unused: custom tools do not exist, and the
+   * disabled "coming soon" button that stood for them is gone. Kept optional
+   * so callers compile until they stop passing it.
+   */
+  canAddCustomTools?: boolean;
 }
 
 /**
@@ -26,7 +30,7 @@ interface Props {
  * calling anything, so they show the operations they can put in a plan instead;
  * inventing a tool list for them would describe a mechanism that does not exist.
  */
-export function ToolInspector({ agent, used, canAddCustomTools }: Props) {
+export function ToolInspector({ agent, used }: Props) {
   const t = useTranslations("agents");
   const [expanded, setExpanded] = useState<string | null>(null);
 
@@ -122,29 +126,6 @@ export function ToolInspector({ agent, used, canAddCustomTools }: Props) {
         })}
       </section>
 
-      {/*
-        Deliberately inert, and visible rather than hidden. Custom tools are the
-        next step, not this one; a disabled control with a reason attached says
-        that, where an absent control just looks like the feature was never
-        considered.
-      */}
-      <section className="mt-auto border-t border-border-medium p-3">
-        <button
-          type="button"
-          disabled
-          className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-fg-tertiary"
-        >
-          {canAddCustomTools ? (
-            <Plus className="h-3.5 w-3.5" />
-          ) : (
-            <Lock className="h-3.5 w-3.5" />
-          )}
-          {t("addCustomTool")}
-        </button>
-        <p className="pt-1.5 text-center text-[11px] leading-snug text-fg-tertiary">
-          {t("addCustomToolSoon")}
-        </p>
-      </section>
     </div>
   );
 }
