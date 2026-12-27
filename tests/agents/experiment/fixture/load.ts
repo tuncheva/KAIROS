@@ -465,7 +465,7 @@ export async function loadFixture(db: Db): Promise<FixtureHandle> {
           `select md5(coalesce(string_agg(t::text, '|' order by t::text), '')) as digest from "${name}" t`,
         ),
       );
-      out[name] = rowsOf(rows)[0]?.digest ?? "";
+      out[name] = rowsOf<{ digest: string }>(rows)[0]?.digest ?? "";
     }
     return out;
   };
