@@ -11,8 +11,8 @@
  */
 
 import type { Socket, DefaultEventsMap } from "socket.io";
-import postgres from "postgres";
 
+import { sql } from "./db";
 import { createLogger } from "./logger";
 
 const log = createLogger("ws:rooms");
@@ -33,24 +33,6 @@ export type AuthSocket = Socket<
   DefaultEventsMap,
   WsSocketData
 >;
-
-// This process doesn't import `~/env` (it runs outside the Next build), so it
-// validates for itself rather than silently falling back to a hardcoded
-// localhost connection string — which would mean authorizing room joins against
-// the wrong database.
-const DATABASE_URL = process.env.DATABASE_URL;
-
-if (!DATABASE_URL) {
-  log.error("FATAL: DATABASE_URL is not set; room joins cannot be authorized");
-  process.exit(1);
-}
-
-const sql = postgres(DATABASE_URL, {
-  max: 3,
-  idle_timeout: 20,
-  max_lifetime: 60 * 30,
-  prepare: false,
-});
 
 // ── join:org ─────────────────────────────────────────────────────────
 

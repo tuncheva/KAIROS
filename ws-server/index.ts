@@ -14,7 +14,9 @@ import { createServer } from "node:http";
 import { Server, type DefaultEventsMap } from "socket.io";
 import { verifyWsTicket } from "./auth";
 import { registerRoomHandlers, type WsSocketData } from "./rooms";
-import { onlineUserIds, trackConnect, trackDisconnect } from "./presence";
+import { snapshotFor, trackConnect, trackDisconnect } from "./presence";
+import { createPresenceAudience } from "./audience";
+import { sql } from "./db";
 import { createLogger } from "./logger";
 import { startScheduler } from "./scheduler";
 
@@ -25,6 +27,8 @@ const WS_SECRET = process.env.WS_SECRET;
 const REDIS_NATIVE_URL = process.env.REDIS_NATIVE_URL;
 const CORS_ORIGIN =
   process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+
+const presenceAudience = createPresenceAudience(sql);
 
 // ── fatal checks ─────────────────────────────────────────────────────
 
@@ -213,13 +217,16 @@ io.on("connection", (socket) => {
   // Register room join/leave handlers (org, project, conversation, typing)
   registerRoomHandlers(socket);
 
-  trackConnect(io, userId);
+  void trackConnect(io, userId, presenceAudience);
 
   /* A client that has just connected has missed every presence broadcast that
      came before it, so it asks for the current picture once on mount rather
-     than starting blank and filling in only as people come and go. */
+     than starting blank and filling in only as people come and go. It hears
+     only about the people it may see — see `audience.ts`. */
   socket.on("presence:query", () => {
-    socket.emit("presence:snapshot", { userIds: onlineUserIds() });
+    void snapshotFor(userId, presenceAudience).then((userIds) => {
+      socket.emit("presence:snapshot", { userIds });
+    });
   });
 
   socket.on("disconnect", (reason: string) => {
