@@ -148,6 +148,16 @@ function errorText(err: unknown): string {
   return "The sub-agent failed to produce a plan.";
 }
 
+/** How {@link dispatchHandoffs} runs the sub-agents. */
+export interface DispatchOptions {
+  /**
+   * `false` drafts only: a small plan is never applied on its own, whatever the
+   * user's settings say. For the evaluation, which must not write. Unset (the
+   * product's path) keeps auto-apply as the user configured it.
+   */
+  autoApply?: boolean;
+}
+
 /**
  * Run one handoff.
  *
@@ -158,7 +168,9 @@ async function runHandoff(
   input: AgentTurnInput,
   handoff: HandoffPlan,
   fallbackMessage: string,
+  opts?: DispatchOptions,
 ): Promise<AgentPlan> {
+  const mayAutoApply = opts?.autoApply !== false;
   const message = handoff.userIntent || fallbackMessage;
   // The page goes along with whatever A1 collected, so a sub-agent knows which
   // note "this" is even when A1's paraphrase did not repeat it — and on a
@@ -193,7 +205,9 @@ async function runHandoff(
         originalMessage,
         priorDraftId: input.priorTaskDraftId,
       });
-      const autoApplied = await autoApplyTaskPlan(input.ctx, res.draftId, res.plan);
+      const autoApplied = mayAutoApply
+        ? await autoApplyTaskPlan(input.ctx, res.draftId, res.plan)
+        : null;
       return {
         kind: "tasks",
         draftId: res.draftId,
@@ -210,7 +224,9 @@ async function runHandoff(
         handoffContext,
         originalMessage,
       });
-      const autoApplied = await autoApplyNotesPlan(input.ctx, res.draftId, res.plan);
+      const autoApplied = mayAutoApply
+        ? await autoApplyNotesPlan(input.ctx, res.draftId, res.plan)
+        : null;
       return {
         kind: "notes",
         draftId: res.draftId,
@@ -313,11 +329,29 @@ export async function runAgentTurn(
   });
 
   const a1 = outputJson;
-  const handoffs = a1.handoffs.slice(0, MAX_SUB_AGENTS);
 
-  if (a1.intent.type !== "handoff" || handoffs.length === 0) {
+  if (a1.intent.type !== "handoff" || a1.handoffs.length === 0) {
     return { draftId, a1, plans: [], handoffErrors: [] };
   }
+
+  const { plans, handoffErrors } = await dispatchHandoffs(input, a1.handoffs);
+  return { draftId, a1, plans, plan: plans[0], handoffErrors };
+}
+
+/**
+ * Run the sub-agents A1 handed off to, and collect what they produced.
+ *
+ * Split out of {@link runAgentTurn} so the evaluation can run A1 and the
+ * specialists exactly as the product does, with `autoApply: false` so nothing
+ * is written. At most {@link MAX_SUB_AGENTS} run; a failure is contained to its
+ * own handoff and reported in `handoffErrors`.
+ */
+export async function dispatchHandoffs(
+  input: AgentTurnInput,
+  requested: HandoffPlan[],
+  opts?: DispatchOptions,
+): Promise<{ plans: AgentPlan[]; handoffErrors: string[] }> {
+  const handoffs = requested.slice(0, MAX_SUB_AGENTS);
 
   // Concurrently, bounded by `MAX_SUB_AGENTS`.
   //
@@ -332,7 +366,7 @@ export async function runAgentTurn(
   // agent, so no two here write the same kind of draft, and each produces a draft
   // for review rather than applying anything.
   const settled = await Promise.allSettled(
-    handoffs.map((handoff) => runHandoff(input, handoff, input.message)),
+    handoffs.map((handoff) => runHandoff(input, handoff, input.message, opts)),
   );
 
   // Rebuilt in A1's order rather than completion order: `plans[0]` is the one a
@@ -352,5 +386,5 @@ export async function runAgentTurn(
     handoffErrors.push(errorText(outcome.reason));
   });
 
-  return { draftId, a1, plans, plan: plans[0], handoffErrors };
+  return { plans, handoffErrors };
 }

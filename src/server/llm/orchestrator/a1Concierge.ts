@@ -31,6 +31,7 @@ import {
   type ToolLoopOptions,
   type ToolLoopResult,
 } from "~/server/llm/core/toolLoop";
+import type { ToolDefinition } from "~/server/llm/core/modelClient";
 import { A1_READ_TOOLS } from "~/server/llm/tools/a1/readTools";
 import { toolDefinitionsFor } from "~/server/llm/tools/a1/toolDefinitions";
 
@@ -115,6 +116,16 @@ export interface A1TurnInput {
    * product uses rather than a copy of them that could drift.
    */
   registry?: ToolLoopOptions["registry"];
+  /**
+   * Evaluation only — the single-agent baseline. Replaces the system prompt
+   * {@link getA1SystemPrompt} builds; production leaves it unset.
+   */
+  systemPrompt?: string;
+  /**
+   * Evaluation only. Replaces the tool definitions the model is offered (A1's
+   * allowlist by default). The loop still runs only what `registry` holds.
+   */
+  tools?: ToolDefinition[];
   signal?: AbortSignal;
   onToolCall?: (name: string) => void;
   onAnswerDelta?: (text: string) => void;
@@ -135,7 +146,8 @@ export interface A1TurnOutcome {
  * the caller decides what the user sees.
  */
 export async function runA1Turn(input: A1TurnInput): Promise<A1TurnOutcome> {
-  const systemPrompt = getA1SystemPrompt(input.contextPack, input.message);
+  const systemPrompt =
+    input.systemPrompt ?? getA1SystemPrompt(input.contextPack, input.message);
 
   const historyMessages = (input.conversationHistory ?? [])
     // An outage reply is not something the assistant "said" — it is what
@@ -186,7 +198,8 @@ ${input.conversationSummary}`,
       }),
       { role: "user", content: input.message },
     ],
-    tools: toolDefinitionsFor(a1WorkspaceConciergeProfile.draftToolAllowlist),
+    tools:
+      input.tools ?? toolDefinitionsFor(a1WorkspaceConciergeProfile.draftToolAllowlist),
     registry: input.registry ?? A1_READ_TOOLS,
     temperature: 0.2,
     purpose: "a1.draft",
