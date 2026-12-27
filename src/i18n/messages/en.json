@@ -2306,6 +2306,7 @@
     "createdOrg": "Created {name}.",
     "namePlaceholder": "Organization name…",
     "inviteWrongAccount": "This invitation was sent to {invited}, but you're signed in as {current}. Sign in with the invited address to accept it.",
+    "invitePeekFailed": "The invitation couldn't be checked. Try again.",
     "inviteExpired": "This invitation has expired.",
     "inviteUsed": "This invitation has already been accepted.",
     "inviteRevoked": "This invitation was cancelled or replaced by a newer one.",

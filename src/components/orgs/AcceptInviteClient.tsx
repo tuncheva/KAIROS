@@ -75,7 +75,12 @@ export function AcceptInviteClient({ token }: { token: string }) {
     return (
       <Card>
         <AlertCircle size={28} className="text-status-danger-ink" />
-        <p className="text-sm text-fg-secondary">{peek.error.message}</p>
+        {/* Never the raw message: for a mangled link it is a zod issue list. */}
+        <p className="text-sm text-fg-secondary">
+          {peek.error.data?.code === "BAD_REQUEST" || peek.error.data?.code === "NOT_FOUND"
+            ? t("inviteInvalid")
+            : t("invitePeekFailed")}
+        </p>
         <SecondaryButton onClick={goToDashboard} label={t("joinGoToDashboard")} />
       </Card>
     );
