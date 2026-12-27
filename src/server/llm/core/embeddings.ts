@@ -27,8 +27,9 @@ const TIMEOUT_MS = 15_000;
 
 /**
  * Must equal the width of the `embedding` columns, which migration
- * 0049_embedding_halfvec_2048 sets to `halfvec(2048)` — the only width
- * nvidia/nemotron-3-embed-1b emits.
+ * 0049_embedding_halfvec_2048 sets to `halfvec(2048)` — the only width the
+ * NVIDIA model of the time emitted. gemini-embedding-2 gives 128–3072 when
+ * asked (`dimensions`), so the columns stayed as they are.
  *
  * pgvector fixes the dimension at the column, so a mismatch is not degraded
  * results — it is a Postgres error on insert. Changing this means changing the
@@ -44,12 +45,48 @@ const DEFAULT_EMBEDDING_DIMS = 2048;
  */
 export type EmbeddingPurpose = "query" | "passage";
 
+/**
+ * How a text says whether it is a question or a passage.
+ *
+ * - `field`: an `input_type` field (query | passage) — NVIDIA's and Cohere's
+ *   extension; a strictly OpenAI-compatible endpoint may reject it.
+ * - `prefix`: Google's task prefixes in the text itself. gemini-embedding-2
+ *   takes no `task_type`, and the OpenAI-compatible endpoint has no field for
+ *   it, so the prefixes are the only way to say it there.
+ * - `none`: neither.
+ */
+type InputTypeMode = "field" | "prefix" | "none";
+
+function inputTypeMode(value: string | undefined): InputTypeMode {
+  if (value === "true") return "field";
+  if (value === "prefix") return "prefix";
+  return "none";
+}
+
+/** Google's prefixes for gemini-embedding-2 (ai.google.dev/gemini-api/docs/embeddings). */
+function withTaskPrefix(text: string, purpose: EmbeddingPurpose): string {
+  return purpose === "query"
+    ? `task: search result | query: ${text}`
+    : `title: none | text: ${text}`;
+}
+
+/**
+ * Models trained so that the first N dimensions of a vector are themselves a
+ * usable embedding (Matryoshka). A longer vector from one of these — an
+ * endpoint that ignored `dimensions` — is cut to the columns' width instead of
+ * being thrown away; the comparison is cosine, so it needs no renormalising.
+ */
+const MATRYOSHKA_MODELS = /^(?:models\/)?(?:gemini-embedding-|text-embedding-3-|qwen3-embedding-)/;
+
+/** Logged once: an endpoint that ignores `dimensions` would say so on every batch. */
+let warnedCut = false;
+
 function getEmbeddingConfig(): {
   baseUrl: string;
   apiKey: string;
   model: string;
   dims: number;
-  sendInputType: boolean;
+  inputType: InputTypeMode;
 } | null {
   const model = env.LLM_EMBEDDING_MODEL;
   if (!model) return null;
@@ -68,9 +105,8 @@ function getEmbeddingConfig(): {
     apiKey,
     model,
     dims: Number.isInteger(dims) && dims > 0 ? dims : DEFAULT_EMBEDDING_DIMS,
-    // Off by default: `input_type` is an NVIDIA/Cohere extension, and a strictly
-    // OpenAI-compatible endpoint may reject the unknown field.
-    sendInputType: env.LLM_EMBEDDING_INPUT_TYPE === "true",
+    // Off by default: either way of saying it is specific to a model family.
+    inputType: inputTypeMode(env.LLM_EMBEDDING_INPUT_TYPE),
   };
 }
 
@@ -95,10 +131,14 @@ const MAX_INPUT_CHARS = 8000;
  * callers are sweeps that retry every NULL row on the next tick, so a partial
  * result would only add bookkeeping without saving a request.
  *
- * A vector whose width is not `dims` is treated as a failure rather than handed
- * on. The columns are `halfvec(2048)`: written, it is a Postgres error on insert;
- * used as a query, it makes the `<=>` comparison throw and takes keyword search
- * down with it, because both run in the same tool call.
+ * The request asks for `dims` dimensions: gemini-embedding-2 answers 3072 unless
+ * asked, and every one of those vectors used to be refused, which switched
+ * semantic search off without an error. A vector whose width is still not
+ * `dims` (and cannot be cut to it, see {@link MATRYOSHKA_MODELS}) is treated as
+ * a failure rather than handed on. The columns are `halfvec(2048)`: written, it
+ * is a Postgres error on insert; used as a query, it makes the `<=>` comparison
+ * throw and takes keyword search down with it, because both run in the same
+ * tool call.
  */
 export async function embedTexts(
   texts: string[],
@@ -119,8 +159,12 @@ export async function embedTexts(
       },
       body: JSON.stringify({
         model: cfg.model,
-        input: texts.map((t) => t.slice(0, MAX_INPUT_CHARS)),
-        ...(cfg.sendInputType ? { input_type: purpose } : {}),
+        input: texts.map((t) => {
+          const text = t.slice(0, MAX_INPUT_CHARS);
+          return cfg.inputType === "prefix" ? withTaskPrefix(text, purpose) : text;
+        }),
+        dimensions: cfg.dims,
+        ...(cfg.inputType === "field" ? { input_type: purpose } : {}),
       }),
       signal: controller.signal,
     });
@@ -143,7 +187,18 @@ export async function embedTexts(
     const ordered = [...items].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     const vectors: number[][] = [];
     for (const item of ordered) {
-      const v = item.embedding;
+      let v = item.embedding;
+      if (Array.isArray(v) && v.length > cfg.dims && MATRYOSHKA_MODELS.test(cfg.model)) {
+        if (!warnedCut) {
+          warnedCut = true;
+          log.warn("embedding endpoint ignored `dimensions`; cutting vectors to width", {
+            model: cfg.model,
+            got: v.length,
+            dims: cfg.dims,
+          });
+        }
+        v = v.slice(0, cfg.dims);
+      }
       if (!Array.isArray(v) || v.length !== cfg.dims) {
         log.warn("embedding has unexpected width", { expected: cfg.dims, got: v?.length ?? 0 });
         return null;

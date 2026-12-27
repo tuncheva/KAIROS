@@ -2,31 +2,40 @@
  * Embed every task, note and document chunk that has no embedding yet.
  *
  * Usage:
- *   pnpm db:embed
+ *   pnpm db:embed              fill the rows that have no vector
+ *   pnpm db:embed -- --reset   clear every vector first, then fill them all
  *
  * The scheduled tick does the same work 256 rows at a time; this drains the
- * whole backlog in one go — after first configuring `LLM_EMBEDDING_MODEL`, or
- * after changing the model, which needs every existing vector cleared first
- * (vectors from two models are not comparable, and nothing records which model
- * made a row's vector):
+ * whole backlog in one go — after first configuring `LLM_EMBEDDING_MODEL`, or,
+ * with `--reset`, after changing the model: vectors from two models are not
+ * comparable, and nothing records which model made a row's vector.
  *
- *   UPDATE tasks SET embedding = NULL;
- *   UPDATE sticky_notes SET embedding = NULL;
- *   UPDATE document_chunks SET embedding = NULL;
- *
- * Safe to interrupt and re-run: it only ever fills NULLs. Stops at the first
- * failed request — usually a rate limit — and says so; run it again later.
+ * Safe to interrupt and re-run without `--reset`: it only ever fills NULLs.
+ * Stops at the first failed request — usually a rate limit — and says so; run
+ * it again later (without `--reset`, or it starts over).
  *
  * Runs with the `react-server` export condition so the app's `server-only`
  * modules resolve to their no-op build outside Next.js.
  */
 
-import { embedPending } from "../src/server/llm/core/embedPending";
+import { clearEmbeddings, embedPending } from "../src/server/llm/core/embedPending";
+import { isEmbeddingConfigured } from "../src/server/llm/core/embeddings";
 
 const ROWS_PER_ROUND = 512;
 
 async function main(): Promise<void> {
   const total = { tasks: 0, notes: 0, chunks: 0 };
+
+  if (process.argv.includes("--reset")) {
+    // Clearing with nothing to refill them would switch semantic search off.
+    if (!isEmbeddingConfigured()) {
+      console.error("LLM_EMBEDDING_MODEL is not set (or no base URL / key resolves). Nothing cleared.");
+      process.exitCode = 1;
+      return;
+    }
+    const cleared = await clearEmbeddings();
+    console.log(`cleared tasks ${cleared.tasks}  notes ${cleared.notes}  chunks ${cleared.chunks}`);
+  }
 
   for (;;) {
     const report = await embedPending({ maxRows: ROWS_PER_ROUND });

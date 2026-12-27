@@ -109,8 +109,12 @@ export const env = createEnv({
     LLM_MODEL_FAST: z.string().optional(),
     LLM_EMBEDDING_MODEL: z.string().optional(),
     LLM_EMBEDDING_DIMS: z.string().optional(),
-    /** "true" sends `input_type` (query | passage) — required by NVIDIA's asymmetric embedding models. */
-    LLM_EMBEDDING_INPUT_TYPE: z.enum(["true", "false"]).optional(),
+    /**
+     * How a text says whether it is a question or a passage: "prefix" puts
+     * Google's task prefixes in the text (gemini-embedding-2), "true" sends an
+     * `input_type` field (NVIDIA/Cohere-style models), "false" neither.
+     */
+    LLM_EMBEDDING_INPUT_TYPE: z.enum(["true", "false", "prefix"]).optional(),
     /**
      * Optional dedicated embedding endpoint. When set, embedding calls go here
      * instead of the main LLM base URL — use when the chat provider does not

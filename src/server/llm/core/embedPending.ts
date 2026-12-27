@@ -177,6 +177,31 @@ async function writeChunk(row: { id: number }, vector: string): Promise<boolean>
 }
 
 /**
+ * Clear every stored vector, so the sweep embeds every row again.
+ *
+ * For a change of embedding model: vectors from two models are not comparable,
+ * and nothing records which model made a row's vector, so a query embedded by
+ * the new model would be ranked against the old model's vectors — wrong
+ * results, no error. Returns how many rows of each kind were cleared.
+ */
+export async function clearEmbeddings(): Promise<Omit<EmbedPendingReport, "stoppedEarly" | "skipped">> {
+  const cleared = async (table: "tasks" | "sticky_notes" | "document_chunks") =>
+    (
+      await db.execute(
+        sql`UPDATE ${sql.identifier(table)} SET "embedding" = NULL WHERE "embedding" IS NOT NULL`,
+      )
+    ).count;
+
+  const report = {
+    tasks: await cleared("tasks"),
+    notes: await cleared("sticky_notes"),
+    chunks: await cleared("document_chunks"),
+  };
+  log.info("cleared embeddings", report);
+  return report;
+}
+
+/**
  * Embed up to `maxRows` rows that have no embedding, newest first.
  *
  * Stops at the first failed request rather than pressing on: a failure is almost
