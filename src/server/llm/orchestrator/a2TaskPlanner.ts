@@ -58,6 +58,7 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  withDraftClaim,
 } from "./shared";
 import {
   notifyTaskAssignmentChanged,
@@ -601,11 +602,11 @@ export const a2TaskPlanner = {
     };
   },
 
-  async taskPlannerApply(input: {
+  taskPlannerApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<{
+  }, claim): Promise<{
     applied: true;
     results: {
       createdTaskIds: number[];
@@ -613,7 +614,7 @@ export const a2TaskPlanner = {
       statusChangedTaskIds: number[];
       deletedTaskIds: number[];
     };
-  }> {
+  }> => {
     const userId = requireUserId(input.ctx);
 
     const payload = readConfirmationToken(input.confirmationToken);
@@ -666,6 +667,14 @@ export const a2TaskPlanner = {
         message: "Confirmation token mismatch",
       });
     }
+
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentTaskPlannerDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
 
     const plan = TaskPlanDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
@@ -1329,7 +1338,7 @@ export const a2TaskPlanner = {
         deletedTaskIds,
       },
     };
-  },
+  }),
 
   /**
    * General A1 draft — answers workspace questions with LLM.

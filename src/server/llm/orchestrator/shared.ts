@@ -16,6 +16,9 @@ import {
 } from "@trpc/server";
 import crypto from "node:crypto";
 import {
+  and,
+  eq,
+  isNull,
 } from "drizzle-orm";
 import {
   env,
@@ -23,6 +26,13 @@ import {
 import type {
   TRPCContext,
 } from "~/server/api/trpc";
+import type {
+  agentEventsPublisherDrafts,
+  agentNotesVaultDrafts,
+  agentOrgAdminDrafts,
+  agentProjectManagerDrafts,
+  agentTaskPlannerDrafts,
+} from "~/server/db/schema";
 
 import {
   type A1Output,
@@ -161,6 +171,99 @@ export function readConfirmationToken(token: string): ConfirmationTokenPayload {
   } catch {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid confirmation token" });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Claiming a confirmed draft
+// ---------------------------------------------------------------------------
+
+/** The five draft tables share their columns; only the enum's name differs. */
+type DraftTable =
+  | typeof agentTaskPlannerDrafts
+  | typeof agentNotesVaultDrafts
+  | typeof agentEventsPublisherDrafts
+  | typeof agentOrgAdminDrafts
+  | typeof agentProjectManagerDrafts;
+
+/**
+ * One apply's hold on its draft.
+ *
+ * Every apply used to check `status === "confirmed"` when it started and write
+ * `applied` when it finished, so two requests with the same token — two tabs,
+ * a retried request, auto-apply racing the button — both passed the check and
+ * both applied: duplicate events, projects, comments and invitations.
+ *
+ * `take` moves the draft from `confirmed` to `applied` in one conditional
+ * statement before anything is written, so exactly one apply gets it. If the
+ * apply then fails before it marks the draft done (`appliedAt`), `release`
+ * gives the draft back as `confirmed`, so the user can try again rather than
+ * being left with a plan that reads as applied and never was.
+ */
+export class DraftClaim {
+  private undo: (() => Promise<void>) | null = null;
+
+  async take(
+    ctx: TRPCContext,
+    table: DraftTable,
+    draft: { id: string; userId: string; confirmationToken: string },
+  ): Promise<void> {
+    // Typed through one of the five: they are identical as far as these
+    // columns go, and drizzle cannot update a union of tables.
+    const t = table as typeof agentTaskPlannerDrafts;
+    const claimed = await ctx.db
+      .update(t)
+      .set({ status: "applied", updatedAt: new Date() })
+      .where(
+        and(
+          eq(t.id, draft.id),
+          eq(t.userId, draft.userId),
+          eq(t.status, "confirmed"),
+          eq(t.confirmationToken, draft.confirmationToken),
+        ),
+      )
+      .returning({ id: t.id });
+
+    if (claimed.length === 0) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "This plan is already being applied, or has been.",
+      });
+    }
+
+    this.undo = async () => {
+      await ctx.db
+        .update(t)
+        .set({ status: "confirmed", updatedAt: new Date() })
+        .where(and(eq(t.id, draft.id), eq(t.status, "applied"), isNull(t.appliedAt)));
+    };
+  }
+
+  /** No-op unless `take` succeeded; safe to call from any failure path. */
+  async release(): Promise<void> {
+    const undo = this.undo;
+    this.undo = null;
+    if (undo) await undo();
+  }
+}
+
+/**
+ * Run an apply with a claim on its draft, releasing the claim if it throws.
+ *
+ * Written as a wrapper so each agent's apply keeps its body as it was and
+ * only takes the claim at the point where its checks end and its writes begin.
+ */
+export function withDraftClaim<I, R>(
+  run: (input: I, claim: DraftClaim) => Promise<R>,
+): (input: I) => Promise<R> {
+  return async (input: I) => {
+    const claim = new DraftClaim();
+    try {
+      return await run(input, claim);
+    } catch (err) {
+      await claim.release();
+      throw err;
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -69,6 +69,7 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
   requireUserId,
+  withDraftClaim,
 } from "./shared";
 
 const log = createLogger("agent.a5");
@@ -403,11 +404,11 @@ export const a5OrgAdmin = {
     };
   },
 
-  async orgAdminApply(input: {
+  orgAdminApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<OrgAdminApplyOutput> {
+  }, claim): Promise<OrgAdminApplyOutput> => {
     const userId = requireUserId(input.ctx);
     const tokenPayload = readConfirmationToken(input.confirmationToken);
 
@@ -449,6 +450,14 @@ export const a5OrgAdmin = {
         message: "Confirmation token mismatch",
       });
     }
+
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentOrgAdminDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
 
     const plan = OrgAdminDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
@@ -807,5 +816,5 @@ export const a5OrgAdmin = {
     }
 
     return { applied: true as const, results };
-  },
+  }),
 };

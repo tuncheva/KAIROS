@@ -49,6 +49,7 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
   requireUserId,
+  withDraftClaim,
 } from "./shared";
 
 const log = createLogger("agent.a6");
@@ -302,11 +303,11 @@ export const a6ProjectManager = {
     };
   },
 
-  async projectManagerApply(input: {
+  projectManagerApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<ProjectManagerApplyOutput> {
+  }, claim): Promise<ProjectManagerApplyOutput> => {
     const userId = requireUserId(input.ctx);
     const tokenPayload = readConfirmationToken(input.confirmationToken);
 
@@ -348,6 +349,14 @@ export const a6ProjectManager = {
         message: "Confirmation token mismatch",
       });
     }
+
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentProjectManagerDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
 
     const plan = ProjectManagerDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
@@ -604,5 +613,5 @@ export const a6ProjectManager = {
     }
 
     return { applied: true as const, results };
-  },
+  }),
 };

@@ -80,7 +80,8 @@ function makeDb(draft: DraftRow | null) {
       set: (values: Record<string, unknown>) => ({
         where: () => {
           if (state.draft) state.draft = { ...state.draft, ...values } as DraftRow;
-          return Promise.resolve();
+          // The apply claims its draft with `update … returning`.
+          return thenableWithReturning(state.draft ? [{ id: state.draft.id }] : []);
         },
       }),
     }),

@@ -45,6 +45,7 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  withDraftClaim,
 } from "./shared";
 import { noteContentHash, noteContentHashIs } from "./noteVersion";
 
@@ -375,11 +376,11 @@ export const a3NotesVault = {
     };
   },
 
-  async notesVaultApply(input: {
+  notesVaultApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<NotesVaultApplyOutput> {
+  }, claim): Promise<NotesVaultApplyOutput> => {
     const userId = requireUserId(input.ctx);
 
     const payload = readConfirmationToken(input.confirmationToken);
@@ -430,6 +431,14 @@ export const a3NotesVault = {
         message: "Confirmation token mismatch",
       });
     }
+
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentNotesVaultDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
 
     const plan = NotesVaultDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
@@ -606,7 +615,7 @@ export const a3NotesVault = {
         blockedNoteIds,
       },
     };
-  },
+  }),
 
   // ---------------------------------------------------------------------------
   // A2 Task Planner API
