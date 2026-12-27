@@ -21,6 +21,23 @@ const blankAsUnset = () =>
     z.string().min(1).optional(),
   );
 
+/**
+ * The example secrets `.env.example` used to ship. They are in a public
+ * repository and long enough for the 32-character floor, so a copied example
+ * file booted with a session secret anyone could use to forge sign-ins, and a
+ * ws secret that opens the internal routes. `pnpm bootstrap` generates real ones.
+ */
+const EXAMPLE_SECRETS = [/^your-secret-key-here/, /^change-me-to-a-random-string/];
+
+/** A shared secret: at least 32 characters, and not a published example value. */
+const secret = () =>
+  z
+    .string()
+    .min(32)
+    .refine((value) => !EXAMPLE_SECRETS.some((re) => re.test(value)), {
+      message: "is the public example value from .env.example; generate one with `pnpm bootstrap`",
+    });
+
 export const env = createEnv({
 
   server: {
@@ -36,7 +53,7 @@ export const env = createEnv({
 
     // 32-char floor mirrors the check ws-server already enforced on its own
     // secret; a short secret weakens JWT and cookie signing.
-    AUTH_SECRET: z.string().min(32),
+    AUTH_SECRET: secret(),
 
     /**
      * Public origin Auth.js builds the OAuth redirect_uri and cookies from, e.g.
@@ -46,11 +63,24 @@ export const env = createEnv({
      */
     AUTH_URL: z.string().url().optional(),
     DATABASE_URL: z.string().url(),
-    WS_SECRET: z.string().min(32),
+    WS_SECRET: secret(),
 
     // ---------------------------------------------------------------------
     // Optional: these features degrade cleanly when unset.
     // ---------------------------------------------------------------------
+
+    /**
+     * Migration connection (drizzle.config.ts, the db scripts), for a pooled
+     * DATABASE_URL that cannot run DDL. A local database needs none. Declared
+     * so a copied `<ref>` placeholder fails here instead of in a migration.
+     */
+    DATABASE_DIRECT_URL: z.string().url().optional(),
+    /**
+     * UploadThing, read by the library itself: project and chat attachments.
+     * Unset, an upload fails when it is attempted; nothing else needs it.
+     */
+    UPLOADTHING_TOKEN: blankAsUnset(),
+
     AUTH_DISCORD_ID: z.string().optional(),
     AUTH_DISCORD_SECRET: z.string().optional(),
     AUTH_GOOGLE_ID: z.string().optional(),
@@ -258,6 +288,8 @@ export const env = createEnv({
     AUTH_MICROSOFT_ID: process.env.AUTH_MICROSOFT_ID,
     AUTH_MICROSOFT_SECRET: process.env.AUTH_MICROSOFT_SECRET,
     DATABASE_URL: process.env.DATABASE_URL,
+    DATABASE_DIRECT_URL: process.env.DATABASE_DIRECT_URL,
+    UPLOADTHING_TOKEN: process.env.UPLOADTHING_TOKEN,
 
     LLM_PROVIDER: process.env.LLM_PROVIDER,
     LLM_BASE_URL: process.env.LLM_BASE_URL,
