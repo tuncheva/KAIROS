@@ -17,6 +17,7 @@ import type { TRPCContext } from "~/server/api/trpc";
 import {
   assertProjectAccess,
   assertProjectPermission,
+  projectPermissionAllows,
 } from "~/server/api/authz";
 
 import {
@@ -376,7 +377,7 @@ export const a2TaskPlanner = {
 
     if (resolvedOrgId && !resolvedProjectId) {
       const [membership] = await input.ctx.db
-        .select({ id: organizationMembers.id })
+        .select({ canAssignTasks: organizationMembers.canAssignTasks })
         .from(organizationMembers)
         .where(
           and(
@@ -390,6 +391,14 @@ export const a2TaskPlanner = {
         throw new TRPCError({
           code: "FORBIDDEN",
           message: "You are not a member of that organization",
+        });
+      }
+      // The same bar as a plan for one project above: membership alone is
+      // what a mentor or a guest has too, and they may not change tasks.
+      if (!membership.canAssignTasks) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "You don't have permission to create and assign tasks in this organization",
         });
       }
     }
@@ -930,6 +939,16 @@ export const a2TaskPlanner = {
         "canDeleteTasks",
       );
     }
+    // No router writes comments, so there is no rule to mirror; they are a
+    // change to the task's record, and take what editing it takes. The coarse
+    // "write" below is held by every organization member, mentors included.
+    if ((plan.comments ?? []).length > 0) {
+      await assertProjectPermission(
+        input.ctx,
+        singleProjectId,
+        "canEditProjects",
+      );
+    }
     // An empty plan still needs basic write access to be a legitimate request.
     await assertProjectAccess(input.ctx, singleProjectId, "write");
 
@@ -1136,27 +1155,42 @@ export const a2TaskPlanner = {
     } // end else (single-project path)
 
     // Apply task dependencies — shared across both single and cross-project paths.
-    // For each dependency op, verify both task IDs are visible to this user.
+    //
+    // A dependency changes the blocked task: it now waits on another one. So it
+    // takes what editing that task takes — `canEditProjects` in its project,
+    // and the project inside this agent's scope — while the blocking task only
+    // has to be visible. Read access on both used to be enough, which let a
+    // mentor or a read-only collaborator rewire somebody else's plan.
+    const canRead = async (projectId: number) => {
+      try {
+        await assertProjectAccess(input.ctx, projectId, "read");
+        return true;
+      } catch {
+        return false;
+      }
+    };
     for (const dep of plan.dependencies ?? []) {
-      // Verify both tasks exist and the user can read them (i.e. can read their projects)
       const taskRows = await input.ctx.db
         .select({ id: tasks.id, projectId: tasks.projectId })
         .from(tasks)
         .where(inArray(tasks.id, [dep.blockedTaskId, dep.blockingTaskId]));
 
-      if (taskRows.length < 2) continue; // one or both tasks not found
+      const blocked = taskRows.find((r) => r.id === dep.blockedTaskId);
+      const blocking = taskRows.find((r) => r.id === dep.blockingTaskId);
+      if (!blocked || !blocking || blocked.id === blocking.id) continue;
 
-      const projectIdsToCheck = [...new Set(taskRows.map((r) => r.projectId))];
-      let accessible = true;
-      for (const pid of projectIdsToCheck) {
-        try {
-          await assertProjectAccess(input.ctx, pid, "read");
-        } catch {
-          accessible = false;
-          break;
-        }
+      const allowed =
+        inProjectScope(taskScope, blocked.projectId) &&
+        (await projectPermissionAllows(input.ctx, blocked.projectId, "canEditProjects")) &&
+        (await canRead(blocking.projectId));
+      if (!allowed) {
+        refused.push({
+          kind: "dependency",
+          taskId: dep.blockedTaskId,
+          reason: `No permission to edit tasks in project ${blocked.projectId}`,
+        });
+        continue;
       }
-      if (!accessible) continue;
 
       await input.ctx.db
         .insert(taskDependencies)
