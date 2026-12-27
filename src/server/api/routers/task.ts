@@ -124,6 +124,13 @@ export const taskRouter = createTRPCRouter({
           priority: input.priority,
           dueDate: input.dueDate,
           status: input.status,
+          /* Created straight into "Done" is a finish like any other. Without the
+             stamp `updateStatus` writes, /progress credits it to
+             `coalesce(completedById, lastEditedById)` — nobody — and it counts
+             on no one's record. */
+          ...(input.status === "completed"
+            ? { completedAt: new Date(), completedById: ctx.session.user.id }
+            : {}),
           createdById: ctx.session.user.id,
           orderIndex: nextOrderIndex,
           clientRequestId: input.clientRequestId,
