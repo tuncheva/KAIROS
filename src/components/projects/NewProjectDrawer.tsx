@@ -147,6 +147,8 @@ export function NewProjectDrawer({
       <button
         type="button"
         onClick={openDrawer}
+        // On a phone the text is hidden and only the icon shows.
+        aria-label={t("open")}
         className="flex h-[34px] items-center gap-[7px] rounded-md bg-tui-accent px-3 text-[13px] font-medium whitespace-nowrap text-tui-on-accent transition-opacity hover:opacity-90 sm:px-3.5"
       >
         <Plus size={15} aria-hidden />

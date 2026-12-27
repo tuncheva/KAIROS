@@ -3316,6 +3316,8 @@
     "someone": "Someone",
     "restricted": "This profile is private.",
     "online": "Online",
+    "viewProfileOf": "View {name}'s profile",
+    "viewProfile": "View profile",
     "roleAt": "{role} at {org}",
     "followers": "Followers",
     "following": "Following",
@@ -4110,5 +4112,8 @@
     "repositoryBody": "The code is public:",
     "privacyBody": "How personal data is processed, and how to download or delete yours, is described in the",
     "privacyLink": "privacy policy"
+  },
+  "a11y": {
+    "skipToContent": "Skip to content"
   }
 }

@@ -9,7 +9,7 @@ import "@fontsource-variable/source-serif-4/wght.css";
 import "@fontsource-variable/source-serif-4/wght-italic.css";
 import "~/styles/fonts.css";
 import { NextIntlClientProvider } from 'next-intl';
-import { getLocale, getMessages } from 'next-intl/server';
+import { getLocale, getMessages, getTranslations } from 'next-intl/server';
 
 import { TRPCReactProvider } from "~/trpc/react";
 import { auth } from "~/server/auth";
@@ -74,6 +74,7 @@ export default async function RootLayout({
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const locale = await getLocale();
   const messages = await getMessages();
+  const skipToContent = (await getTranslations("a11y"))("skipToContent");
 
 
   return (
@@ -86,7 +87,7 @@ export default async function RootLayout({
       </head>
       <body className="min-h-dvh bg-bg-primary text-fg-primary font-sans antialiased" suppressHydrationWarning>
         <a href="#main-content" className="skip-link">
-          Skip to content
+          {skipToContent}
         </a>
         <NextIntlClientProvider messages={messages} locale={locale}>
           <TRPCReactProvider>

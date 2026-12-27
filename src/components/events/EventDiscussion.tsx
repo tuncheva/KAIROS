@@ -130,6 +130,8 @@ function CommentComposer({
         }}
         maxLength={500}
         placeholder={placeholder}
+        // A placeholder is not a label: it disappears as soon as one types.
+        aria-label={placeholder}
         disabled={addComment.isPending}
         className="min-w-0 flex-1 bg-transparent text-sm text-fg-primary placeholder:text-fg-tertiary focus:outline-none"
       />
