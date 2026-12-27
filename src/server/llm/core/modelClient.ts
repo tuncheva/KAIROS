@@ -1514,7 +1514,23 @@ export async function* streamCompletion(
       // restarting and double-rendering.
       markHealthy(candidate);
       try {
-        yield* readStream(res.body, candidate.model, startedAt, req.purpose);
+        for await (const event of readStream(res.body, candidate.model, startedAt, req.purpose)) {
+          // The rule of the whole-response path, which this path skipped: an
+          // answer cut at the output cap is a failure, never something to send
+          // to the repair prompt — the fast model would invent the missing end.
+          // A tool-calling turn that stops at the cap still yields usable calls.
+          if (
+            event.type === "done" &&
+            event.finishReason === "length" &&
+            event.toolCalls.length === 0
+          ) {
+            throw new TruncatedResponseError(
+              event.content,
+              req.maxTokens ?? DEFAULT_MAX_TOKENS,
+            );
+          }
+          yield event;
+        }
         return;
       } finally {
         dispose();

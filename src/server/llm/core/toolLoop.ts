@@ -31,9 +31,11 @@ import type { TRPCContext } from "~/server/api/trpc";
 import { createLogger } from "~/server/logger";
 import { recordExtraAiCall } from "~/server/security/rateLimit";
 
+import { MAX_RETRY_TOKENS, TRUNCATION_RETRY_MULTIPLIER } from "./jsonRepair";
 import {
   chatCompletion,
   streamCompletion,
+  TruncatedResponseError,
   type ChatMessage,
   type ChatResponse,
   type ChatUsage,
@@ -319,6 +321,36 @@ async function streamAnswer(
 }
 
 /**
+ * One more try at an answer that hit the output cap, with twice the budget.
+ *
+ * What `completeJson` does for the sub-agents. The answer used to go on to the
+ * repair prompt, half-written, where the fast model completed the object as it
+ * saw fit. Gemini 3 counts its thinking against the same cap, so an answer only
+ * a little too long can come back empty.
+ *
+ * Not streamed: part of the cut answer is already on the user's screen, and a
+ * second stream would type the answer out again after it. The turn's result
+ * replaces the bubble. A second truncation is thrown, and the chat reports it
+ * as `AI_TRUNCATED`.
+ */
+async function retryTruncated(
+  request: Parameters<typeof chatCompletion>[0],
+  err: TruncatedResponseError,
+  userId: string,
+): Promise<ChatResponse> {
+  const maxTokens = Math.min(MAX_RETRY_TOKENS, err.maxTokens * TRUNCATION_RETRY_MULTIPLIER);
+  if (maxTokens <= err.maxTokens) throw err;
+
+  log.warn("answer truncated, retrying with a larger budget", {
+    purpose: request.purpose,
+    previousMaxTokens: err.maxTokens,
+    maxTokens,
+  });
+  await recordExtraAiCall(userId);
+  return chatCompletion({ ...request, maxTokens, purpose: `${request.purpose}:retry` });
+}
+
+/**
  * Drive the model until it produces an answer, executing the tools it asks for.
  */
 export async function runToolLoop(
@@ -365,9 +397,15 @@ export async function runToolLoop(
       purpose: `${opts.purpose ?? "toolLoop"}#${String(iteration)}`,
     };
 
-    const response = opts.onAnswerDelta
-      ? await streamAnswer(request, opts.onAnswerDelta)
-      : await chatCompletion(request);
+    let response: ChatResponse;
+    try {
+      response = opts.onAnswerDelta
+        ? await streamAnswer(request, opts.onAnswerDelta)
+        : await chatCompletion(request);
+    } catch (err) {
+      if (!(err instanceof TruncatedResponseError)) throw err;
+      response = await retryTruncated(request, err, opts.userId);
+    }
 
     usage = addUsage(usage, response.usage);
     servedBy = response.model;

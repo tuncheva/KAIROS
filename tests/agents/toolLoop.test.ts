@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 
+import type * as ModelClientModule from "~/server/llm/core/modelClient";
+
+type ModelClient = typeof ModelClientModule;
+
 vi.mock("~/env", () => ({
   env: {
     LLM_BASE_URL: "https://llm.test/api/v1",
@@ -12,12 +16,17 @@ vi.mock("~/env", () => ({
 }));
 
 const chatCompletion = vi.fn();
-vi.mock("~/server/llm/core/modelClient", () => ({ chatCompletion }));
+vi.mock("~/server/llm/core/modelClient", async (importOriginal) => ({
+  // The error classes are real: the loop tells a truncation from other failures.
+  ...(await importOriginal<ModelClient>()),
+  chatCompletion,
+}));
 
 const recordExtraAiCall = vi.fn();
 vi.mock("~/server/security/rateLimit", () => ({ recordExtraAiCall }));
 
 const { runToolLoop } = await import("~/server/llm/core/toolLoop");
+const { TruncatedResponseError } = await import("~/server/llm/core/modelClient");
 
 type Ctx = Parameters<typeof runToolLoop>[0]["ctx"];
 const ctx = {} as Ctx;
@@ -363,5 +372,32 @@ describe("runToolLoop", () => {
     await run({ wallClockMs: -1 });
 
     expect(requestAt(0).tools).toBeUndefined();
+  });
+});
+
+describe("runToolLoop — a truncated answer", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+    recordExtraAiCall.mockReset();
+  });
+
+  it("asks once more with twice the caller's budget", async () => {
+    chatCompletion
+      .mockRejectedValueOnce(new TruncatedResponseError('{"answer":', 4000))
+      .mockResolvedValueOnce(answerTurn('{"answer":{"summary":"Две."}}'));
+
+    const result = await run({ maxTokens: 4000, purpose: "a1" });
+
+    expect(result.content).toBe('{"answer":{"summary":"Две."}}');
+    const retry = chatCompletion.mock.calls[1]![0] as { maxTokens: number; purpose: string };
+    expect(retry).toMatchObject({ maxTokens: 8000, purpose: "a1#1:retry" });
+    expect(recordExtraAiCall).toHaveBeenCalledWith("user-1");
+  });
+
+  it("does not retry other failures", async () => {
+    chatCompletion.mockRejectedValueOnce(new Error("boom"));
+
+    await expect(run()).rejects.toThrow("boom");
+    expect(chatCompletion).toHaveBeenCalledTimes(1);
   });
 });

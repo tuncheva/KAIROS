@@ -22,8 +22,11 @@ const recordExtraAiCall = vi.fn();
 vi.mock("~/server/security/rateLimit", () => ({ recordExtraAiCall }));
 
 const { runToolLoop } = await import("~/server/llm/core/toolLoop");
-const { resetLlmHealth } = await import("~/server/llm/core/modelClient");
+const { resetLlmHealth, TruncatedResponseError } = await import(
+  "~/server/llm/core/modelClient"
+);
 const {
+  geminiFrame,
   geminiSignatureViolation,
   geminiTextFrames,
   geminiToolCallFrames,
@@ -192,5 +195,100 @@ describe("tool loop on Gemini's OpenAI-compatible endpoint", () => {
       { google: { thought_signature: "SIG-1" } },
       { google: { thought_signature: "SIG-2" } },
     ]);
+  });
+});
+
+/**
+ * An answer cut at the output cap. The streamed path returned it as if it were
+ * whole, and A1 sent the half-written JSON to the repair prompt, where the fast
+ * model completed it as it saw fit. Gemini 3 counts its thinking against the
+ * same cap, so a slightly long answer is enough.
+ */
+describe("tool loop — an answer cut at the output cap", () => {
+  const FULL = '{"answer":{"summary":"В проект 7 има две задачи."}}';
+
+  function cutFrames(text: string): string[] {
+    return [
+      geminiFrame({ role: "assistant", content: text }),
+      geminiFrame(
+        {},
+        { finishReason: "length", usage: { prompt_tokens: 120, completion_tokens: 8192, total_tokens: 8312 } },
+      ),
+      "data: [DONE]\n\n",
+    ];
+  }
+
+  function maxTokensOf(index: number): unknown {
+    return (requestBody(index) as unknown as { max_tokens: unknown }).max_tokens;
+  }
+
+  it("asks again once with twice the budget instead of repairing it", async () => {
+    script = [cutFrames('{"answer":{"summary":"В проект 7 има'), geminiTextFrames(FULL)];
+    const deltas: string[] = [];
+
+    const result = await runToolLoop({
+      ctx,
+      userId: "user-1",
+      messages: [{ role: "user", content: "Колко задачи има в проект 7?" }],
+      tools,
+      registry,
+      onAnswerDelta: (text) => deltas.push(text),
+    });
+
+    expect(result.content).toBe(FULL);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(maxTokensOf(0)).toBe(8192);
+    expect(maxTokensOf(1)).toBe(16_384);
+    // The second try is not streamed: the start of the answer is already on
+    // screen, and the turn's result replaces it.
+    expect(deltas.join("")).toBe("В проект 7 има");
+    // The retry is a billed call (ADR-0010).
+    expect(recordExtraAiCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after the second cut, and says why", async () => {
+    script = [cutFrames('{"answer":{"summary":"Дълго'), cutFrames('{"answer":{"summary":"Още по-дълго')];
+
+    await expect(
+      runToolLoop({
+        ctx,
+        userId: "user-1",
+        messages: [{ role: "user", content: "Опиши всичко" }],
+        tools,
+        registry,
+        onAnswerDelta: () => undefined,
+      }),
+    ).rejects.toBeInstanceOf(TruncatedResponseError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does the same without streaming", async () => {
+    script = [cutFrames('{"answer":{"summary":"В проект'), geminiTextFrames(FULL)];
+
+    const result = await run();
+
+    expect(result.content).toBe(FULL);
+    expect(maxTokensOf(1)).toBe(16_384);
+  });
+
+  it("still runs the calls of a tool step that stopped at the cap", async () => {
+    script = [
+      [
+        geminiFrame({
+          role: "assistant",
+          tool_calls: [
+            { id: "fc-1", type: "function", function: { name: "listTasks", arguments: '{"projectId":7}' }, extra_content: { google: { thought_signature: "SIG" } } },
+          ],
+        }),
+        geminiFrame({}, { finishReason: "length" }),
+        "data: [DONE]\n\n",
+      ],
+      geminiTextFrames(FULL),
+    ];
+
+    const result = await run();
+
+    expect(listTasks).toHaveBeenCalledTimes(1);
+    expect(result.content).toBe(FULL);
   });
 });
