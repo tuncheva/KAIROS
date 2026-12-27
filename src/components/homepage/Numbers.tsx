@@ -5,8 +5,20 @@ import { useTranslations } from "next-intl";
 import { CountUp } from "~/components/homepage/CountUp";
 import { useInView, useOnScreen, useReducedMotion } from "~/components/homepage/landingMotion";
 
-const CONVERSATIONAL = ["workspace_concierge", "task_planner", "notes_vault", "events_publisher", "org_admin"] as const;
-const AVATARS = ["k-avatar-1", "k-avatar-2", "k-avatar-3", "k-avatar-4", "k-avatar-1"] as const;
+/**
+ * The agents the tiles count. The agent registry is server-only, so these are
+ * listed here; tests/components/homeNumbers.test.ts checks them against it.
+ */
+export const CONVERSATIONAL = [
+    "workspace_concierge",
+    "task_planner",
+    "notes_vault",
+    "events_publisher",
+    "org_admin",
+    "project_manager",
+] as const;
+export const SCHEDULED = ["daily_brief", "risk_radar", "weekly_retro", "meeting_prep"] as const;
+const AVATARS = ["k-avatar-1", "k-avatar-2", "k-avatar-3", "k-avatar-4", "k-avatar-1", "k-avatar-2"] as const;
 
 /** A figure tile: a small live illustration, then the number and what it means. */
 function Tile({ value, caption, children }: { value: number; caption: string; children: ReactNode }) {
@@ -31,7 +43,7 @@ function Tile({ value, caption, children }: { value: number; caption: string; ch
     );
 }
 
-/** Five agents behind one conversation: the hand-off travels from one to the next. */
+/** The agents behind one conversation: the hand-off travels from one to the next. */
 function AgentsVisual() {
     const tAgents = useTranslations("agents");
     return (
@@ -158,9 +170,9 @@ function LockVisual() {
 
 /**
  * Facts about the product as four live tiles. Each figure is true of the code:
- * five conversational agents behind one chat, two scheduled ones (opt-in, at
- * the hour each person picks), no write without approval, and AES-256-GCM on
- * locked notes. The illustrations loop only under motion; without it they
+ * six conversational agents behind one chat, four scheduled ones (opt-in), no
+ * write without approval unless a person lets small task and note edits apply
+ * on their own, and AES-256-GCM on locked notes. The illustrations loop only under motion; without it they
  * are drawn still.
  */
 export function Numbers() {
@@ -169,10 +181,10 @@ export function Numbers() {
     return (
         <section aria-label={t("label")} className="mx-auto w-full max-w-[1440px] px-6 pt-32 lg:px-20 lg:pt-[200px]">
             <div data-stagger className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <Tile value={5} caption={t("agents")}>
+                <Tile value={CONVERSATIONAL.length} caption={t("agents")}>
                     <AgentsVisual />
                 </Tile>
-                <Tile value={2} caption={t("scheduled")}>
+                <Tile value={SCHEDULED.length} caption={t("scheduled")}>
                     <ScheduleVisual />
                 </Tile>
                 <Tile value={0} caption={t("approval")}>

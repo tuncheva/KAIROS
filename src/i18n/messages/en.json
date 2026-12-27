@@ -3843,8 +3843,8 @@
     },
     "numbers": {
       "agents": "agents behind one chat — Mentor hands each request to the one that owns it",
-      "scheduled": "agents on the clock, opt-in: a morning brief and a risk scan",
-      "approval": "changes land without your approval — every write is a draft first",
+      "scheduled": "agents on the clock, opt-in: a morning brief, a risk scan, a weekly retrospective and meeting prep",
+      "approval": "changes land without your approval — every write is a draft first, unless you let small task and note edits apply on their own",
       "encryption": "-bit AES-GCM on locked notes, which no agent ever reads",
       "label": "Kairos in numbers",
       "pipeDraft": "Draft",
