@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "runId": "not-run",
+  "kind": "main",
+  "dryRun": false,
+  "generatedAt": "",
+  "run": {
+    "startedAt": null,
+    "finishedAt": null,
+    "commit": null,
+    "casesSha256": "",
+    "fixtureSha256": null,
+    "seed": 0,
+    "reps": 1,
+    "langs": [],
+    "systems": [],
+    "models": [],
+    "provider": "",
+    "fixtureNow": ""
+  },
+  "design": {
+    "cases": 0,
+    "requests": 0,
+    "analysedCases": 0,
+    "analysedRequests": 0,
+    "contested": [],
+    "byCategory": {},
+    "pilotCases": 0,
+    "a1Tools": 0,
+    "singleAgentTools": 0
+  },
+  "hypothesis": {
+    "thresholdPp": null,
+    "alpha": 0.05,
+    "bootstrap": { "resamples": 0, "seed": 0 },
+    "pilot": null
+  },
+  "models": [],
+  "defaultModel": { "model": null, "reasons": [] },
+  "verdict": "pending",
+  "notes": []
+}

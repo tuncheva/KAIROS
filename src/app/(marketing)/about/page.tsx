@@ -1,10 +1,26 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
-import { MarketingSection, MarketingShell } from "~/components/marketing/MarketingShell";
-import { currentAiSetup, type AiProcessor, type AiSetup } from "~/content/aiSetup";
-import { currentAuthor, currentRepositoryUrl, type AuthorInfo } from "~/content/author";
-import { ASSETS, COMPONENTS, LITERATURE, licenseLabel } from "~/content/sources";
+import {
+  MarketingSection,
+  MarketingShell,
+} from "~/components/marketing/MarketingShell";
+import {
+  currentAiSetup,
+  type AiProcessor,
+  type AiSetup,
+} from "~/content/aiSetup";
+import {
+  currentAuthor,
+  currentRepositoryUrl,
+  type AuthorInfo,
+} from "~/content/author";
+import {
+  ASSETS,
+  COMPONENTS,
+  LITERATURE,
+  licenseLabel,
+} from "~/content/sources";
 import { AGENTS } from "~/server/llm/agents/registry";
 import { UNDO_WINDOW_MS } from "~/server/llm/undo";
 
@@ -30,11 +46,17 @@ export default async function AboutPage() {
   const repository = currentRepositoryUrl();
   const ai = currentAiSetup();
 
-  const conversational = AGENTS.filter((a) => a.kind === "conversational").length;
+  const conversational = AGENTS.filter(
+    (a) => a.kind === "conversational",
+  ).length;
   const scheduled = AGENTS.filter((a) => a.kind === "scheduled").length;
 
   return (
-    <MarketingShell eyebrow={t("eyebrow")} title={t("title")} lead={<p>{t("lead")}</p>}>
+    <MarketingShell
+      eyebrow={t("eyebrow")}
+      title={t("title")}
+      lead={<p>{t("lead")}</p>}
+    >
       <MarketingSection id="project" title={t("projectHeading")}>
         <p>{t("projectBody")}</p>
         <Facts
@@ -51,7 +73,13 @@ export default async function AboutPage() {
       </MarketingSection>
 
       <MarketingSection id="ai" title={t("aiHeading")}>
-        <p>{t("aiBody", { conversational, scheduled, undoMinutes: UNDO_WINDOW_MS / 60_000 })}</p>
+        <p>
+          {t("aiBody", {
+            conversational,
+            scheduled,
+            undoMinutes: UNDO_WINDOW_MS / 60_000,
+          })}
+        </p>
         <p>
           {t("evaluationBody")}{" "}
           <Link
@@ -72,7 +100,7 @@ export default async function AboutPage() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] border-collapse text-left text-[15px]">
             <thead>
-              <tr className="border-b border-border-light font-mono text-[11px] uppercase tracking-[0.14em] text-fg-tertiary">
+              <tr className="border-border-light text-fg-tertiary border-b font-mono text-[11px] tracking-[0.14em] uppercase">
                 <th scope="col" className="py-2 pr-4 font-normal">
                   {t("colComponent")}
                 </th>
@@ -86,13 +114,20 @@ export default async function AboutPage() {
             </thead>
             <tbody>
               {COMPONENTS.map((c) => (
-                <tr key={c.id} className="border-b border-border-light align-top">
-                  <td className="py-2 pr-4 font-mono text-[13px] text-fg-primary">
+                <tr
+                  key={c.id}
+                  className="border-border-light border-b align-top"
+                >
+                  <td className="text-fg-primary py-2 pr-4 font-mono text-[13px]">
                     {c.packages.join(", ")}
                   </td>
                   <td className="py-2 pr-4 whitespace-nowrap">
                     {c.licenseUrl ? (
-                      <a href={c.licenseUrl} className="k-nav text-fg-primary" rel="noreferrer">
+                      <a
+                        href={c.licenseUrl}
+                        className="k-nav text-fg-primary"
+                        rel="noreferrer"
+                      >
                         {licenseLabel(c)}
                       </a>
                     ) : (
@@ -112,7 +147,11 @@ export default async function AboutPage() {
           {ASSETS.map((a) => (
             <li key={a.id}>
               <span className="text-fg-primary">{a.name}</span> —{" "}
-              <a href={a.url} className="k-nav text-fg-primary" rel="noreferrer">
+              <a
+                href={a.url}
+                className="k-nav text-fg-primary"
+                rel="noreferrer"
+              >
                 {a.license}
               </a>
               . {t(`assets.${a.id}`)}
@@ -144,7 +183,7 @@ function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
     <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-[200px_minmax(0,1fr)]">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="font-mono text-[11px] uppercase tracking-[0.14em] text-fg-tertiary sm:pt-1.5">
+          <dt className="text-fg-tertiary font-mono text-[11px] tracking-[0.14em] uppercase sm:pt-1.5">
             {label}
           </dt>
           <dd className="text-fg-primary">{value}</dd>
@@ -170,7 +209,11 @@ function AuthorBlock({
   if (author.email) {
     rows.push([
       t("contactLabel"),
-      <a key="email" href={`mailto:${author.email}`} className="k-nav text-fg-primary">
+      <a
+        key="email"
+        href={`mailto:${author.email}`}
+        className="k-nav text-fg-primary"
+      >
         {author.email}
       </a>,
     ]);
@@ -178,7 +221,12 @@ function AuthorBlock({
   if (repository) {
     rows.push([
       t("repositoryLabel"),
-      <a key="repo" href={repository} className="k-nav text-fg-primary" rel="noreferrer">
+      <a
+        key="repo"
+        href={repository}
+        className="k-nav text-fg-primary"
+        rel="noreferrer"
+      >
         {repository}
       </a>,
     ]);
@@ -210,7 +258,11 @@ function ModelsBlock({ ai, t }: { ai: AiSetup; t: T }) {
         {ai.chat.processor.termsUrl ? (
           <>
             {" · "}
-            <a href={ai.chat.processor.termsUrl} className="k-nav text-fg-primary" rel="noreferrer">
+            <a
+              href={ai.chat.processor.termsUrl}
+              className="k-nav text-fg-primary"
+              rel="noreferrer"
+            >
               {t("modelsTerms")}
             </a>
           </>
@@ -219,7 +271,8 @@ function ModelsBlock({ ai, t }: { ai: AiSetup; t: T }) {
     ],
   ];
   if (main) rows.push([t("modelsChat"), <code key="main">{main}</code>]);
-  if (fallback) rows.push([t("modelsFallback"), <code key="fallback">{fallback}</code>]);
+  if (fallback)
+    rows.push([t("modelsFallback"), <code key="fallback">{fallback}</code>]);
   if (ai.chat.fastModel && ai.chat.fastModel !== main) {
     rows.push([t("modelsFast"), <code key="fast">{ai.chat.fastModel}</code>]);
   }
@@ -227,7 +280,8 @@ function ModelsBlock({ ai, t }: { ai: AiSetup; t: T }) {
     rows.push([
       t("modelsBackup"),
       <>
-        {processorLabel(ai.backup.processor)}: <code>{ai.backup.models.join(", ")}</code>
+        {processorLabel(ai.backup.processor)}:{" "}
+        <code>{ai.backup.models.join(", ")}</code>
       </>,
     ]);
   }

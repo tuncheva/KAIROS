@@ -23,11 +23,15 @@ function lookup(messages: Messages, key: string): unknown {
 
 /** A minimal stand-in for next-intl's server `getTranslations` over en.json. */
 vi.mock("next-intl/server", () => ({
-  getTranslations: async (namespace: string) =>
+  getTranslations:
+    async (namespace: string) =>
     (key: string, values?: Record<string, string | number>) => {
       const raw = lookup(en as Messages, `${namespace}.${key}`);
-      if (typeof raw !== "string") throw new Error(`missing message ${namespace}.${key}`);
-      return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(values?.[name] ?? `{${name}}`));
+      if (typeof raw !== "string")
+        throw new Error(`missing message ${namespace}.${key}`);
+      return raw.replace(/\{(\w+)\}/g, (_, name: string) =>
+        String(values?.[name] ?? `{${name}}`),
+      );
     },
 }));
 
@@ -36,7 +40,13 @@ vi.mock("next-intl/server", () => ({
  * await; the page's own content is what is under test, so the frame is plain.
  */
 vi.mock("~/components/marketing/MarketingShell", () => ({
-  MarketingShell: ({ title, children }: { title: string; children: React.ReactNode }) => (
+  MarketingShell: ({
+    title,
+    children,
+  }: {
+    title: string;
+    children: React.ReactNode;
+  }) => (
     <main>
       <h1>{title}</h1>
       {children}
@@ -62,7 +72,10 @@ const root = path.resolve(__dirname, "../..");
 
 function installedLicense(pkg: string): unknown {
   const manifest = JSON.parse(
-    fs.readFileSync(path.join(root, "node_modules", pkg, "package.json"), "utf8"),
+    fs.readFileSync(
+      path.join(root, "node_modules", pkg, "package.json"),
+      "utf8",
+    ),
   ) as { license?: unknown };
   return manifest.license;
 }
@@ -82,7 +95,9 @@ afterEach(() => {
 describe("the component list", () => {
   it("names every production dependency, and nothing that is not one", async () => {
     const { COMPONENTS } = await import("~/content/sources");
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, "package.json"), "utf8"),
+    ) as {
       dependencies: Record<string, string>;
       optionalDependencies?: Record<string, string>;
     };
@@ -109,7 +124,9 @@ describe("the component list", () => {
   });
 
   it("has a description in Bulgarian and English for every entry", async () => {
-    const { ASSETS, COMPONENTS, LITERATURE } = await import("~/content/sources");
+    const { ASSETS, COMPONENTS, LITERATURE } = await import(
+      "~/content/sources"
+    );
     const keys = [
       ...COMPONENTS.map((c) => `aboutPage.components.${c.id}`),
       ...ASSETS.map((a) => `aboutPage.assets.${a.id}`),
@@ -147,7 +164,10 @@ describe("About page", () => {
     vi.stubEnv("NEXT_PUBLIC_AUTHOR_EMAIL", "ada@example.org");
     vi.stubEnv("NEXT_PUBLIC_AUTHOR_SCHOOL", "Example School");
     vi.stubEnv("NEXT_PUBLIC_AUTHOR_SUPERVISOR", "Grace Example");
-    vi.stubEnv("NEXT_PUBLIC_AUTHOR_REPOSITORY", "https://github.com/example/kairos");
+    vi.stubEnv(
+      "NEXT_PUBLIC_AUTHOR_REPOSITORY",
+      "https://github.com/example/kairos",
+    );
 
     const { container } = await renderAbout();
     const author = container.querySelector("#author");
@@ -155,8 +175,12 @@ describe("About page", () => {
     expect(author?.textContent).toContain("Ada Example");
     expect(author?.textContent).toContain("Example School");
     expect(author?.textContent).toContain("Grace Example");
-    expect(author?.querySelector('a[href="mailto:ada@example.org"]')).not.toBeNull();
-    expect(author?.querySelector('a[href="https://github.com/example/kairos"]')).not.toBeNull();
+    expect(
+      author?.querySelector('a[href="mailto:ada@example.org"]'),
+    ).not.toBeNull();
+    expect(
+      author?.querySelector('a[href="https://github.com/example/kairos"]'),
+    ).not.toBeNull();
     expect(author?.textContent).not.toContain(en.aboutPage.authorUnset);
   });
 
@@ -174,14 +198,22 @@ describe("About page", () => {
     const { COMPONENTS, LITERATURE } = await import("~/content/sources");
     const { container } = await renderAbout();
 
-    expect(container.querySelectorAll("#components tbody tr")).toHaveLength(COMPONENTS.length);
-    expect(container.querySelectorAll("#literature li")).toHaveLength(LITERATURE.length);
-    expect(container.querySelector('a[href="/about/evaluation"]')).not.toBeNull();
+    expect(container.querySelectorAll("#components tbody tr")).toHaveLength(
+      COMPONENTS.length,
+    );
+    expect(container.querySelectorAll("#literature li")).toHaveLength(
+      LITERATURE.length,
+    );
+    expect(
+      container.querySelector('a[href="/about/evaluation"]'),
+    ).not.toBeNull();
   });
 
   it("counts the agents from the registry", async () => {
     const { AGENTS } = await import("~/server/llm/agents/registry");
-    const conversational = AGENTS.filter((a) => a.kind === "conversational").length;
+    const conversational = AGENTS.filter(
+      (a) => a.kind === "conversational",
+    ).length;
     const scheduled = AGENTS.filter((a) => a.kind === "scheduled").length;
     const { container } = await renderAbout();
 
@@ -195,9 +227,14 @@ describe("About page", () => {
   it("writes no personal data of the author into the sources", () => {
     // The repository is public; the author's details come from the
     // environment of the deployment, never from the code.
-    for (const file of ["src/content/author.ts", "src/app/(marketing)/about/page.tsx"]) {
+    for (const file of [
+      "src/content/author.ts",
+      "src/app/(marketing)/about/page.tsx",
+    ]) {
       const source = fs.readFileSync(path.join(root, file), "utf8");
-      expect(source, file).not.toMatch(/[A-Za-z0-9._%+-]+@(gmail|abv|yahoo|outlook)\./i);
+      expect(source, file).not.toMatch(
+        /[A-Za-z0-9._%+-]+@(gmail|abv|yahoo|outlook)\./i,
+      );
     }
   });
 });
