@@ -43,14 +43,14 @@ export function isSmallTaskPlan(plan: TaskPlanDraft, requesterId: string): boole
 /**
  * Whether a notes plan is small enough to apply without asking.
  *
- * At most three changes and no deletes, as for tasks; nothing blocked, and no
- * edit to a locked note, which needs its password in the confirm step.
+ * At most three new notes and nothing blocked. No deletes, as for tasks — and
+ * no edits either: an edit replaces the note's whole text with the model's
+ * rewrite of it, and that is worth a look before it lands rather than an undo
+ * button for ten minutes afterwards.
  */
 export function isSmallNotesPlan(plan: NotesVaultDraft): boolean {
   if (plan.blocked.length > 0) return false;
   const ops = plan.operations;
   if (ops.length === 0 || ops.length > AUTO_APPLY_MAX_CHANGES) return false;
-  return ops.every(
-    (op) => op.type !== "delete" && !(op.type === "update" && op.requiresUnlocked),
-  );
+  return ops.every((op) => op.type === "create");
 }

@@ -15,7 +15,9 @@ vi.mock("~/server/llm/core/jsonRepair", () => ({ completeJson }));
 const buildA3Context = vi.fn();
 vi.mock("~/server/llm/context/a3ContextBuilder", () => ({ buildA3Context }));
 
-vi.mock("~/server/llm/prompts/a3Prompts", () => ({
+// Only the prompt text is stubbed: the draft guard reads the real visibility rules.
+vi.mock("~/server/llm/prompts/a3Prompts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   getA3SystemPrompt: () => "system",
 }));
 

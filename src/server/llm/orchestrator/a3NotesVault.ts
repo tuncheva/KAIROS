@@ -2,8 +2,10 @@
  * A3 — Notes Vault: draft, confirm and apply changes to a user's notes.
  */
 
+import crypto from "node:crypto";
+
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { buildBeforeImage } from "~/server/llm/beforeImage";
 
@@ -15,9 +17,16 @@ import {
   type NotesVaultApplyOutput,
 } from "~/server/llm/schemas/a3NotesVaultSchemas";
 
-import { buildA3Context } from "~/server/llm/context/a3ContextBuilder";
+import {
+  buildA3Context,
+  type NotesVaultContextPack,
+} from "~/server/llm/context/a3ContextBuilder";
 
-import { getA3SystemPrompt } from "~/server/llm/prompts/a3Prompts";
+import {
+  A3_NOTE_FULL_MAX_CHARS,
+  getA3SystemPrompt,
+  noteVisibility,
+} from "~/server/llm/prompts/a3Prompts";
 
 import { completeJson } from "~/server/llm/core/jsonRepair";
 import { chatCompletion } from "~/server/llm/core/modelClient";
@@ -39,6 +48,99 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
 } from "./shared";
+
+/**
+ * sha256 of a note's text, hex. The draft records it for every update and apply
+ * compares it, in JS and again in the UPDATE itself (see {@link contentHashIs}).
+ */
+export function noteContentHash(content: string): string {
+  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+/**
+ * The same hash computed by Postgres, as a WHERE condition, so the check and the
+ * write are one statement: a note edited between the read and the UPDATE keeps
+ * the edit, and the update is reported as blocked.
+ */
+function contentHashIs(hash: string) {
+  return sql`encode(sha256(convert_to(${stickyNotes.content}, 'UTF8')), 'hex') = ${hash}`;
+}
+
+type UpdateRefusal = "missing" | "locked" | "tooLong" | "notRead";
+
+const UPDATE_REFUSALS: Record<UpdateRefusal, { en: string; bg: string }> = {
+  missing: {
+    en: "That note is not one of your notes, so it was left as it is.",
+    bg: "Тази бележка не е сред вашите, затова не е променена.",
+  },
+  locked: {
+    en: "This note is locked. Unlock it in Notes and edit it there.",
+    bg: "Бележката е заключена. Отключете я в „Бележки“ и я редактирайте там.",
+  },
+  tooLong: {
+    en: "This note is too long to rewrite safely from the chat. Edit it in Notes.",
+    bg: "Бележката е твърде дълга, за да се пренапише безопасно от чата. Редактирайте я в „Бележки“.",
+  },
+  notRead: {
+    en: "I could not read all of this note in this request. Open the note and ask again from there.",
+    bg: "Не успях да прочета цялата бележка в тази заявка. Отворете бележката и попитайте отново оттам.",
+  },
+};
+
+/**
+ * Keep only the updates the model could make safely, and stamp each with the
+ * hash of the text it was drafted from.
+ *
+ * An update replaces a note's whole text. The model used to be shown note ids
+ * and nothing else, told to "preserve the rest of the note content", and its
+ * `nextContent` was written over whatever the note held — so "add a line to my
+ * list" saved the line and lost the list. Now the prompt carries the text, and
+ * this is the server's half: an update survives only for one of the user's own
+ * notes whose complete text was in the prompt (`noteVisibility` decides both).
+ * The rest move to `blocked` with a reason in the user's language.
+ *
+ * Pure, so the rule is testable without a model or a database.
+ */
+export function guardNoteUpdates(
+  plan: NotesVaultDraft,
+  context: Pick<NotesVaultContextPack, "notes" | "focusNoteIds" | "locale">,
+): NotesVaultDraft {
+  const shown = new Map(noteVisibility(context).map((v) => [v.note.id, v]));
+  const lang = context.locale === "bg" ? "bg" : "en";
+
+  const blocked = [...plan.blocked];
+  const operations: NotesVaultDraft["operations"] = [];
+
+  for (const op of plan.operations) {
+    if (op.type !== "update") {
+      operations.push(op);
+      continue;
+    }
+
+    const entry = shown.get(op.noteId);
+    let refusal: UpdateRefusal | null = null;
+    if (!entry) refusal = "missing";
+    else if (entry.visibility === "locked") refusal = "locked";
+    else if (entry.visibility !== "complete" || entry.note.unlockedContent === undefined) {
+      refusal =
+        (entry.note.unlockedContent ?? "").length > A3_NOTE_FULL_MAX_CHARS ? "tooLong" : "notRead";
+    }
+
+    if (refusal || !entry) {
+      blocked.push({ noteId: op.noteId, reason: UPDATE_REFUSALS[refusal ?? "missing"][lang] });
+      continue;
+    }
+
+    operations.push({
+      ...op,
+      requiresUnlocked: false,
+      baseContentHash: noteContentHash(entry.note.unlockedContent ?? ""),
+    });
+  }
+
+  return { ...plan, operations, blocked };
+}
+
 export const a3NotesVault = {
   async notesVaultDraft(input: {
     ctx: TRPCContext;
@@ -89,21 +191,8 @@ export const a3NotesVault = {
       });
     }
 
-    // Server-side guardrails: enforce requiresUnlocked for password-protected notes.
-    const lockedIds = new Set(
-      contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
-    );
-
-    const guardedPlan: NotesVaultDraft = {
-      ...parseResult.data,
-      operations: parseResult.data.operations.map((op) => {
-        if (op.type !== "update") return op;
-        const requiresUnlocked = lockedIds.has(op.noteId)
-          ? true
-          : op.requiresUnlocked;
-        return { ...op, requiresUnlocked };
-      }),
-    };
+    // Updates only where the model read the whole note, each tied to that text.
+    const guardedPlan = guardNoteUpdates(parseResult.data, contextPack);
 
     // Resolve generateAndCreate operations with a second model call each.
     const resolvedOps: typeof guardedPlan.operations = [];
@@ -415,6 +504,7 @@ export const a3NotesVault = {
       : [];
 
     const beforeImage = buildBeforeImage({ notes: beforeNotes });
+    const beforeById = new Map(beforeNotes.map((n) => [n.id, n]));
 
     for (const op of plan.operations) {
       if (op.type === "create") {
@@ -436,15 +526,34 @@ export const a3NotesVault = {
           continue;
         }
 
-        await input.ctx.db
+        // Written only over the exact text the draft was made from. A plan
+        // without the hash predates that rule — drafted blind — and a note that
+        // changed since the draft would lose the newer edit, so both are blocked.
+        const current = beforeById.get(op.noteId);
+        if (
+          !op.baseContentHash ||
+          !current ||
+          noteContentHash(current.content) !== op.baseContentHash
+        ) {
+          blockedNoteIds.push(op.noteId);
+          continue;
+        }
+
+        const updated = await input.ctx.db
           .update(stickyNotes)
-          .set({ content: op.nextContent })
+          .set({ content: op.nextContent, updatedAt: new Date() })
           .where(
             and(
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
+              contentHashIs(op.baseContentHash),
             ),
-          );
+          )
+          .returning({ id: stickyNotes.id });
+        if (updated.length === 0) {
+          blockedNoteIds.push(op.noteId);
+          continue;
+        }
         updatedNoteIds.push(op.noteId);
         continue;
       }

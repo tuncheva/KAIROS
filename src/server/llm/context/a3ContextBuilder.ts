@@ -15,6 +15,8 @@ export type NotesVaultContextPack = {
   userId: string;
   notes: Array<{
     id: number;
+    /** Not secret, even for a locked note: the notes list shows it. */
+    title?: string | null;
     createdAt: string;
     shareStatus: string;
     isLocked: boolean;
@@ -32,6 +34,12 @@ export type NotesVaultContextPack = {
   locale: SupportedLocale;
   /** Global facts plus any the user set for the Notes Vault specifically. */
   memory: MemoryFact[];
+  /**
+   * Notes this request points at — the one open on the page, a note id the
+   * concierge resolved. Their text is the first to be shown to the model, so
+   * "add a line to this note" works on a long notes list.
+   */
+  focusNoteIds?: number[];
   /** What this workspace calls its agents; empty means the defaults. */
   agentNames?: AgentNameOverrides;
   /** Agent settings in force for this user; absent means the defaults. */
@@ -57,6 +65,33 @@ function normalizeHandoff(handoffContext?: Record<string, unknown>): NotesVaultH
   return { unlockedNotes };
 }
 
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * The note ids a handoff points at: the page's note (`currentPage`, set by the
+ * handoff for every sub-agent) and whatever note id the concierge resolved.
+ */
+export function focusNoteIdsFrom(handoffContext?: Record<string, unknown>): number[] {
+  if (!handoffContext || typeof handoffContext !== "object") return [];
+  const ids: number[] = [];
+  const page = handoffContext.currentPage as Record<string, unknown> | undefined;
+  if (page && typeof page === "object" && page.kind === "note") {
+    const id = positiveInt(page.id);
+    if (id) ids.push(id);
+  }
+  const single = positiveInt(handoffContext.noteId);
+  if (single) ids.push(single);
+  if (Array.isArray(handoffContext.noteIds)) {
+    for (const raw of handoffContext.noteIds) {
+      const id = positiveInt(raw);
+      if (id) ids.push(id);
+    }
+  }
+  return [...new Set(ids)];
+}
+
 export async function buildA3Context(input: {
   ctx: TRPCContext;
   handoffContext?: Record<string, unknown>;
@@ -75,6 +110,7 @@ export async function buildA3Context(input: {
     orderBy: (n, { desc }) => [desc(n.createdAt)],
     columns: {
       id: true,
+      title: true,
       createdAt: true,
       shareStatus: true,
       passwordHash: true,
@@ -96,11 +132,13 @@ export async function buildA3Context(input: {
     memory,
     agentNames: agentConfig.names,
     agentSettings: agentConfig.settings,
+    focusNoteIds: focusNoteIdsFrom(input.handoffContext),
     notes: notes.map((n) => {
       const isLocked = Boolean(n.passwordHash);
       if (!isLocked) {
         return {
           id: n.id,
+          title: n.title,
           createdAt: n.createdAt.toISOString(),
           shareStatus: n.shareStatus,
           isLocked: false,
@@ -111,6 +149,7 @@ export async function buildA3Context(input: {
       const unlockedContent = unlockedMap.get(n.id);
       return {
         id: n.id,
+        title: n.title,
         createdAt: n.createdAt.toISOString(),
         shareStatus: n.shareStatus,
         isLocked: true,

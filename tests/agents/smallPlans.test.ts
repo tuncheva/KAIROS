@@ -1,6 +1,7 @@
 /**
  * What a user may let save without asking (Phase 5): at most three changes,
- * nothing deleted, nothing assigned to someone else, and no locked notes.
+ * nothing deleted, nothing assigned to someone else, and for notes only new
+ * ones — an edit always waits for Confirm.
  */
 
 import { describe, expect, it } from "vitest";
@@ -66,8 +67,26 @@ const notes = (operations: unknown[], blocked: unknown[] = []) =>
   NotesVaultDraftSchema.parse({ agentId: "notes_vault", summary: "Notes.", operations, blocked });
 
 describe("isSmallNotesPlan", () => {
-  it("accepts a few creates and edits", () => {
+  it("accepts a few new notes", () => {
     expect(isSmallNotesPlan(notes([{ type: "create", content: "Hello" }]))).toBe(true);
+  });
+
+  // An edit replaces the note's whole text with the model's rewrite of it, so
+  // it waits for a look even on an unlocked note.
+  it("refuses an edit, even to an unlocked note", () => {
+    expect(
+      isSmallNotesPlan(
+        notes([{ type: "update", noteId: 1, nextContent: "x", requiresUnlocked: false }]),
+      ),
+    ).toBe(false);
+    expect(
+      isSmallNotesPlan(
+        notes([
+          { type: "create", content: "Hello" },
+          { type: "update", noteId: 1, nextContent: "x", requiresUnlocked: false },
+        ]),
+      ),
+    ).toBe(false);
   });
 
   it("refuses deletes, locked notes, blocked notes and more than three changes", () => {
