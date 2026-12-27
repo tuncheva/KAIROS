@@ -31,6 +31,23 @@ export interface Autosave {
   flush: () => Promise<void>;
 }
 
+/**
+ * The `keyId` for a note's autosave. Unlocking a locked note is a new key:
+ * the server copy the editor is compared against changes from the locked
+ * placeholder to the decrypted text, and only a key change rebases onto it —
+ * without one, merely opening a locked note looked like an edit and was
+ * written back, bumping "edited" and re-encrypting the content.
+ */
+export function noteAutosaveKey(
+  isDraft: boolean,
+  noteId: number | null | undefined,
+  unlocked: boolean,
+): string | null {
+  if (isDraft) return "draft";
+  if (noteId === null || noteId === undefined) return null;
+  return unlocked ? `${noteId}:unlocked` : String(noteId);
+}
+
 export function useAutosave<T>({
   value,
   baseline,
@@ -139,7 +156,13 @@ export function useAutosave<T>({
   // Schedule a write once typing pauses.
   useEffect(() => {
     if (!enabled) return;
-    if (JSON.stringify(value) === savedRef.current) return;
+    if (JSON.stringify(value) === savedRef.current) {
+      /* Back to what the server holds — typed and undone, or an editor that
+         has just caught up with a rebase. The pending timer was cleared by the
+         previous run's cleanup, so nothing is unsaved. */
+      setStatus((current) => (current === "dirty" ? "idle" : current));
+      return;
+    }
 
     setStatus((current) => (current === "saving" ? current : "dirty"));
     if (timerRef.current) clearTimeout(timerRef.current);
