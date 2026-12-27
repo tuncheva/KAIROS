@@ -827,9 +827,14 @@ export const a2TaskPlanner = {
           }
         }
 
+        // What was really applied, for the notices below.
+        const appliedUpdates: typeof group.updates = [];
+        const appliedStatusChanges: typeof group.statusChanges = [];
+        const appliedDeletes: typeof group.deletes = [];
+
         // Apply updates for this project
         for (const u of group.updates) {
-          await input.ctx.db
+          const changed = await input.ctx.db
             .update(tasks)
             .set({
               ...u.patch,
@@ -839,7 +844,15 @@ export const a2TaskPlanner = {
               lastEditedAt: new Date(),
               updatedAt: new Date(),
             })
-            .where(and(eq(tasks.id, u.taskId), eq(tasks.projectId, pid)));
+            .where(and(eq(tasks.id, u.taskId), eq(tasks.projectId, pid)))
+            .returning({ id: tasks.id });
+          // Only a row that was really changed is reported and logged: a task id
+          // from another project, or one deleted since the draft, touches nothing.
+          if (!changed[0]) {
+            refused.push({ kind: "update", taskId: u.taskId, reason: `Task not found in project ${pid}` });
+            continue;
+          }
+          appliedUpdates.push(u);
           updatedTaskIds.push(u.taskId);
           await input.ctx.db.insert(taskActivityLog).values({
             taskId: u.taskId,
@@ -851,7 +864,7 @@ export const a2TaskPlanner = {
 
         // Apply status changes for this project
         for (const s of group.statusChanges) {
-          await input.ctx.db
+          const changed = await input.ctx.db
             .update(tasks)
             .set({
               status: s.status,
@@ -862,7 +875,13 @@ export const a2TaskPlanner = {
               lastEditedAt: new Date(),
               updatedAt: new Date(),
             })
-            .where(and(eq(tasks.id, s.taskId), eq(tasks.projectId, pid)));
+            .where(and(eq(tasks.id, s.taskId), eq(tasks.projectId, pid)))
+            .returning({ id: tasks.id });
+          if (!changed[0]) {
+            refused.push({ kind: "statusChange", taskId: s.taskId, reason: `Task not found in project ${pid}` });
+            continue;
+          }
+          appliedStatusChanges.push(s);
           statusChangedTaskIds.push(s.taskId);
           await input.ctx.db.insert(taskActivityLog).values({
             taskId: s.taskId,
@@ -875,9 +894,15 @@ export const a2TaskPlanner = {
         // Apply deletes for this project
         for (const d of group.deletes) {
           if (!d.dangerous) continue;
-          await input.ctx.db
+          const removed = await input.ctx.db
             .delete(tasks)
-            .where(and(eq(tasks.id, d.taskId), eq(tasks.projectId, pid)));
+            .where(and(eq(tasks.id, d.taskId), eq(tasks.projectId, pid)))
+            .returning({ id: tasks.id });
+          if (!removed[0]) {
+            refused.push({ kind: "delete", taskId: d.taskId, reason: `Task not found in project ${pid}` });
+            continue;
+          }
+          appliedDeletes.push(d);
           deletedTaskIds.push(d.taskId);
         }
 
@@ -886,9 +911,9 @@ export const a2TaskPlanner = {
           projectId: pid,
           before: noticeBefore,
           created: noticeCreated,
-          updates: group.updates,
-          statusChanges: group.statusChanges,
-          deletes: group.deletes,
+          updates: appliedUpdates,
+          statusChanges: appliedStatusChanges,
+          deletes: appliedDeletes,
         });
       }
     } else {
@@ -1055,10 +1080,20 @@ export const a2TaskPlanner = {
       }
     }
 
+    // What was really applied, for the notices below.
+    const appliedUpdates: typeof plan.updates = [];
+    const appliedStatusChanges: typeof plan.statusChanges = [];
+    const appliedDeletes: typeof plan.deletes = [];
+
     // Apply updates/status changes/deletes (best-effort). These operations are not idempotent via clientRequestId
     // right now; they rely on taskId.
+    //
+    // Each one reports and logs only the row it really changed. A task id from
+    // another project, or one deleted since the draft, matches nothing here: it
+    // used to be counted as changed and given an activity entry anyway — on a
+    // task in somebody else's project, in this user's name.
     for (const u of plan.updates) {
-      await input.ctx.db
+      const changed = await input.ctx.db
         .update(tasks)
         .set({
           ...u.patch,
@@ -1078,7 +1113,13 @@ export const a2TaskPlanner = {
         })
         .where(
           and(eq(tasks.id, u.taskId), eq(tasks.projectId, singleProjectId)),
-        );
+        )
+        .returning({ id: tasks.id });
+      if (!changed[0]) {
+        refused.push({ kind: "update", taskId: u.taskId, reason: "Task not found in this project" });
+        continue;
+      }
+      appliedUpdates.push(u);
       updatedTaskIds.push(u.taskId);
       await input.ctx.db.insert(taskActivityLog).values({
         taskId: u.taskId,
@@ -1089,7 +1130,7 @@ export const a2TaskPlanner = {
     }
 
     for (const s of plan.statusChanges) {
-      await input.ctx.db
+      const changed = await input.ctx.db
         .update(tasks)
         .set({
           status: s.status,
@@ -1103,7 +1144,13 @@ export const a2TaskPlanner = {
         })
         .where(
           and(eq(tasks.id, s.taskId), eq(tasks.projectId, singleProjectId)),
-        );
+        )
+        .returning({ id: tasks.id });
+      if (!changed[0]) {
+        refused.push({ kind: "statusChange", taskId: s.taskId, reason: "Task not found in this project" });
+        continue;
+      }
+      appliedStatusChanges.push(s);
       statusChangedTaskIds.push(s.taskId);
       await input.ctx.db.insert(taskActivityLog).values({
         taskId: s.taskId,
@@ -1115,11 +1162,17 @@ export const a2TaskPlanner = {
 
     for (const d of plan.deletes) {
       if (!d.dangerous) continue;
-      await input.ctx.db
+      const removed = await input.ctx.db
         .delete(tasks)
         .where(
           and(eq(tasks.id, d.taskId), eq(tasks.projectId, singleProjectId)),
-        );
+        )
+        .returning({ id: tasks.id });
+      if (!removed[0]) {
+        refused.push({ kind: "delete", taskId: d.taskId, reason: "Task not found in this project" });
+        continue;
+      }
+      appliedDeletes.push(d);
       deletedTaskIds.push(d.taskId);
     }
 
@@ -1128,9 +1181,9 @@ export const a2TaskPlanner = {
       projectId: singleProjectId,
       before: noticeBefore,
       created: noticeCreated,
-      updates: plan.updates,
-      statusChanges: plan.statusChanges,
-      deletes: plan.deletes,
+      updates: appliedUpdates,
+      statusChanges: appliedStatusChanges,
+      deletes: appliedDeletes,
     });
 
     // Apply comments. Each comment is verified to belong to the target project
