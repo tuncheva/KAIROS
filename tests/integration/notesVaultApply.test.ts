@@ -256,6 +256,66 @@ describeIntegration("A3 apply writes only over the text it was drafted from", ()
     await expectStillLocked(id, "9090", "v2");
   });
 
+  /** Apply a plan and return its draft id, for the undo cases below. */
+  async function appliedDraft(operations: unknown[]) {
+    const plan = NotesVaultDraftSchema.parse({ agentId: "notes_vault", summary: "Edit.", operations });
+    const { planHash: _ignored, ...unhashed } = plan;
+    const planHash = computePlanHash(unhashed);
+    const draftId = `a3_undo_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    await h.db.insert(agentNotesVaultDrafts).values({
+      id: draftId,
+      userId,
+      message: "edit",
+      planJson: JSON.stringify({ ...plan, planHash }),
+      planHash,
+      status: "draft",
+    });
+    const { confirmationToken } = await a3NotesVault.notesVaultConfirm({ ctx: ctx(), draftId });
+    const res = await a3NotesVault.notesVaultApply({ ctx: ctx(), draftId, confirmationToken });
+    return { draftId, res };
+  }
+
+  const edit = (noteId: number, from: string, to: string) => ({
+    type: "update",
+    noteId,
+    nextContent: to,
+    requiresUnlocked: false,
+    baseContentHash: noteContentHash(from),
+  });
+
+  it("undoes an edit once, and puts the text back", async () => {
+    const id = await note("Before");
+    const { draftId } = await appliedDraft([edit(id, "Before", "After")]);
+
+    const [first, second] = await Promise.allSettled([
+      undoNoteApply(ctx(), userId, draftId),
+      undoNoteApply(ctx(), userId, draftId),
+    ]);
+    const outcomes = [first, second];
+    expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((o) => o.status === "rejected")).toMatchObject({ reason: { code: "CONFLICT" } });
+    expect(await contentOf(id)).toBe("Before");
+  });
+
+  it("keeps what the user wrote after the plan", async () => {
+    const edited = await note("Draft v1");
+    const { draftId, res } = await appliedDraft([
+      edit(edited, "Draft v1", "Draft v2"),
+      { type: "create", content: "A new note" },
+    ]);
+    const [createdId] = res.results.createdNoteIds;
+
+    // The user goes on writing in both, in Notes.
+    await h.caller(userId).note.update({ id: edited, content: "Draft v3, by hand" });
+    await h.caller(userId).note.update({ id: createdId!, content: "A new note, and more" });
+
+    const undone = await undoNoteApply(ctx(), userId, draftId);
+    expect(undone.undone).toMatchObject({ notesRestored: 0, notesDeleted: 0 });
+    expect(undone.notReversed.join(" ")).toMatch(/2 notes were changed after the plan/);
+    expect(await contentOf(edited)).toBe("Draft v3, by hand");
+    expect(await contentOf(createdId!)).toBe("A new note, and more");
+  });
+
   it("never loads a locked note's body or title, whatever the client claims", async () => {
     const id = await note("Locked diary entry");
     await h.db.update(stickyNotes).set({ title: "Medical results" }).where(eq(stickyNotes.id, id));

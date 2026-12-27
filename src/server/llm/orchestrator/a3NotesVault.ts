@@ -2,10 +2,8 @@
  * A3 — Notes Vault: draft, confirm and apply changes to a user's notes.
  */
 
-import crypto from "node:crypto";
-
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import { buildBeforeImage } from "~/server/llm/beforeImage";
 
@@ -48,23 +46,10 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
 } from "./shared";
+import { noteContentHash, noteContentHashIs } from "./noteVersion";
 
-/**
- * sha256 of a note's text, hex. The draft records it for every update and apply
- * compares it, in JS and again in the UPDATE itself (see {@link contentHashIs}).
- */
-export function noteContentHash(content: string): string {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
-}
-
-/**
- * The same hash computed by Postgres, as a WHERE condition, so the check and the
- * write are one statement: a note edited between the read and the UPDATE keeps
- * the edit, and the update is reported as blocked.
- */
-function contentHashIs(hash: string) {
-  return sql`encode(sha256(convert_to(${stickyNotes.content}, 'UTF8')), 'hex') = ${hash}`;
-}
+/** Re-exported: the draft records it for every update, and tests compare it. */
+export { noteContentHash };
 
 type UpdateRefusal = "missing" | "locked" | "tooLong" | "notRead";
 
@@ -452,6 +437,12 @@ export const a3NotesVault = {
 
     const createdNoteIds: number[] = [];
     const updatedNoteIds: number[] = [];
+    /**
+     * The hash of the text each create or update wrote. Undo removes a created
+     * note, or writes an edited one's old text back, only while the note still
+     * holds exactly this — so it never reverts on top of a later edit.
+     */
+    const noteVersions: Record<number, string> = {};
     const deletedNoteIds: number[] = [];
     const blockedNoteIds: number[] = [];
 
@@ -504,7 +495,10 @@ export const a3NotesVault = {
             shareStatus: "private",
           })
           .returning({ id: stickyNotes.id });
-        if (inserted[0]?.id) createdNoteIds.push(inserted[0].id);
+        if (inserted[0]?.id) {
+          createdNoteIds.push(inserted[0].id);
+          noteVersions[inserted[0].id] = noteContentHash(op.content);
+        }
         continue;
       }
 
@@ -538,7 +532,7 @@ export const a3NotesVault = {
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
               isNull(stickyNotes.passwordHash),
-              contentHashIs(op.baseContentHash),
+              noteContentHashIs(op.baseContentHash),
             ),
           )
           .returning({ id: stickyNotes.id });
@@ -547,6 +541,7 @@ export const a3NotesVault = {
           continue;
         }
         updatedNoteIds.push(op.noteId);
+        noteVersions[op.noteId] = noteContentHash(op.nextContent);
         continue;
       }
 
@@ -592,6 +587,7 @@ export const a3NotesVault = {
         updatedNoteIds,
         deletedNoteIds,
         blockedNoteIds,
+        versions: noteVersions,
       }),
       beforeJson: JSON.stringify(beforeImage),
     });

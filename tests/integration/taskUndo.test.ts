@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, it, expect } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import {
   addMember,
@@ -12,7 +12,13 @@ import {
 } from "./harness";
 import { flagsForRole } from "~/lib/permissions";
 import type { TRPCContext } from "~/server/api/trpc";
-import { agentTaskPlannerDrafts, organizationMembers, tasks } from "~/server/db/schema";
+import {
+  agentTaskPlannerDrafts,
+  organizationMembers,
+  taskComments,
+  taskDependencies,
+  tasks,
+} from "~/server/db/schema";
 import { a2TaskPlanner } from "~/server/llm/orchestrator/a2TaskPlanner";
 import { computePlanHash } from "~/server/llm/orchestrator/shared";
 import { TaskPlanDraftSchema } from "~/server/llm/schemas/a2TaskPlannerSchemas";
@@ -162,6 +168,116 @@ describeIntegration("undoing a task plan is re-authorized", () => {
     } finally {
       await addMember(h.db, orgId, memberId, "member");
     }
+  });
+
+  it("undoes a plan once, not twice", async () => {
+    await setMemberFlags(flagsForRole("member"));
+    const { draftId } = await apply({ creates: [create("once")] }, { projectId: projectA });
+
+    // Two at the same moment — a double click, a second tab.
+    const outcomes = await Promise.allSettled([undo(draftId), undo(draftId)]);
+    expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((o) => o.status === "rejected")).toMatchObject({
+      reason: { code: "CONFLICT" },
+    });
+    await expect(undo(draftId)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      h.caller(memberId).agent.undoAvailability({ draftId }),
+    ).resolves.toMatchObject({ available: false });
+  });
+
+  it("keeps an edit somebody made after the plan", async () => {
+    await setMemberFlags(flagsForRole("member"));
+    const [edited, untouched] = await h.db
+      .insert(tasks)
+      .values([
+        { title: "Edited later", description: "", projectId: projectA, createdById: ownerId, priority: "medium", status: "pending" },
+        { title: "Left alone", description: "", projectId: projectA, createdById: ownerId, priority: "medium", status: "pending" },
+      ])
+      .returning({ id: tasks.id });
+    const { draftId, results } = await apply(
+      {
+        creates: [create("created then edited")],
+        updates: [
+          { taskId: edited!.id, patch: { priority: "high" } },
+          { taskId: untouched!.id, patch: { priority: "high" } },
+        ],
+      },
+      { projectId: projectA },
+    );
+
+    // The owner works on two of the rows through the ordinary task screen.
+    await h.caller(ownerId).task.update({ taskId: edited!.id, title: "The owner's title" });
+    await h.caller(ownerId).task.update({ taskId: results.createdTaskIds[0]!, description: "Notes from the owner" });
+
+    const res = await undo(draftId);
+    expect(res.undone).toMatchObject({ tasksDeleted: 0, tasksRestored: 1 });
+    expect(res.notReversed.join(" ")).toMatch(/2 tasks were changed after the plan/);
+
+    const rows = await h.db
+      .select({ id: tasks.id, title: tasks.title, priority: tasks.priority })
+      .from(tasks)
+      .where(inArray(tasks.id, [edited!.id, untouched!.id, results.createdTaskIds[0]!]));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    expect(byId.get(edited!.id)).toMatchObject({ title: "The owner's title", priority: "high" });
+    expect(byId.get(untouched!.id)).toMatchObject({ priority: "medium" });
+    expect(byId.has(results.createdTaskIds[0]!)).toBe(true);
+  });
+
+  it("takes back the comments and dependencies the plan added", async () => {
+    await setMemberFlags(flagsForRole("member"));
+    const [a, b] = await h.db
+      .insert(tasks)
+      .values([
+        { title: "Blocked", description: "", projectId: projectA, createdById: ownerId, priority: "medium", status: "pending" },
+        { title: "Blocking", description: "", projectId: projectA, createdById: ownerId, priority: "medium", status: "pending" },
+      ])
+      .returning({ id: tasks.id });
+    const { draftId } = await apply(
+      {
+        comments: [{ taskId: a!.id, content: "Waiting on the API." }],
+        dependencies: [{ blockedTaskId: a!.id, blockingTaskId: b!.id }],
+      },
+      { projectId: projectA },
+    );
+
+    const res = await undo(draftId);
+    expect(res.undone).toMatchObject({ commentsDeleted: 1, dependenciesRemoved: 1 });
+    expect(await h.db.select().from(taskComments).where(eq(taskComments.taskId, a!.id))).toHaveLength(0);
+    expect(
+      await h.db.select().from(taskDependencies).where(eq(taskDependencies.blockedTaskId, a!.id)),
+    ).toHaveLength(0);
+  });
+
+  it("restores edits made by a plan across projects", async () => {
+    await setMemberFlags(flagsForRole("member"));
+    const [inA] = await h.db
+      .insert(tasks)
+      .values({ title: "In A", description: "", projectId: projectA, createdById: ownerId, priority: "low", status: "pending" })
+      .returning({ id: tasks.id });
+    const [inB] = await h.db
+      .insert(tasks)
+      .values({ title: "In B", description: "", projectId: projectB, createdById: ownerId, priority: "low", status: "pending" })
+      .returning({ id: tasks.id });
+    const { draftId } = await apply(
+      {
+        updates: [
+          { taskId: inA!.id, projectId: projectA, patch: { priority: "high" } },
+          { taskId: inB!.id, projectId: projectB, patch: { priority: "high" } },
+        ],
+      },
+      { orgId },
+    );
+
+    // Used to be "edited before change history was kept": no image was stored.
+    const res = await undo(draftId);
+    expect(res.undone.tasksRestored).toBe(2);
+    expect(res.notReversed).toEqual([]);
+    const rows = await h.db
+      .select({ priority: tasks.priority })
+      .from(tasks)
+      .where(inArray(tasks.id, [inA!.id, inB!.id]));
+    expect(rows.map((r) => r.priority)).toEqual(["low", "low"]);
   });
 
   it("never removes a task somebody else created", async () => {

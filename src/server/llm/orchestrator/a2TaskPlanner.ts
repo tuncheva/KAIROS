@@ -701,8 +701,70 @@ export const a2TaskPlanner = {
     const deletedTaskIds: number[] = [];
     /** Operations that were refused because the user lacks project permission. */
     const refused: Array<{ kind: string; taskId?: number; reason: string }> = [];
-    /** Captured before-image for undo support; empty for cross-project drafts. */
+    /** Captured before-image for undo support, for both kinds of draft. */
     let storedBeforeImage = buildBeforeImage({ tasks: [] });
+    /**
+     * Each created or changed row's `updatedAt` as this apply left it. Undo
+     * touches a row only while it still holds this version, so it never
+     * reverts on top of an edit somebody made after the plan.
+     */
+    const versions: Record<number, string> = {};
+    /** What else this apply added, so undo can take exactly that back. */
+    const createdCommentIds: number[] = [];
+    const createdDependencies: Array<{ blockedTaskId: number; blockingTaskId: number }> = [];
+
+    // Read the rows a plan is about to change, *before* changing them.
+    //
+    // This is the whole of what makes undo a rollback rather than a delete of
+    // whatever was created: the apply row previously recorded which ids were
+    // touched and never what they held, so an edit had nothing to restore from.
+    //
+    // Not inside a transaction, because the apply below is not one either. The
+    // consequence is bounded and worth stating: if the process dies mid-apply the
+    // image describes rows that were only partly changed. That is still strictly
+    // better than the nothing that was recorded before, and making the whole
+    // apply transactional is a separate change with its own failure modes.
+    const snapshotTasks = async (projectId: number, ids: number[]) => {
+      if (!ids.length) return [];
+      const rows = await input.ctx.db
+        .select({
+          id: tasks.id,
+          title: tasks.title,
+          description: tasks.description,
+          status: tasks.status,
+          priority: tasks.priority,
+          assignedToId: tasks.assignedToId,
+          dueDate: tasks.dueDate,
+          orderIndex: tasks.orderIndex,
+          completedAt: tasks.completedAt,
+          completedById: tasks.completedById,
+          completionNote: tasks.completionNote,
+        })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.id, [...new Set(ids)]),
+            // Scoped to the project being applied to, like every other
+            // statement here. An apply row must not become a way to read a task
+            // from somewhere else.
+            eq(tasks.projectId, projectId),
+          ),
+        );
+      return rows.map((r) => ({
+        ...r,
+        dueDate: r.dueDate ? r.dueDate.toISOString() : null,
+        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+      }));
+    };
+    const touchedBy = (ops: {
+      updates: Array<{ taskId: number }>;
+      statusChanges: Array<{ taskId: number }>;
+      deletes: Array<{ taskId: number; dangerous: boolean }>;
+    }) => [
+      ...ops.updates.map((u) => u.taskId),
+      ...ops.statusChanges.map((c) => c.taskId),
+      ...ops.deletes.filter((d) => d.dangerous).map((d) => d.taskId),
+    ];
 
     if (isCrossProject) {
       // Cross-project apply: group operations by their per-operation projectId field,
@@ -736,6 +798,7 @@ export const a2TaskPlanner = {
         if (d.projectId) getGroup(d.projectId).deletes.push(d);
       }
 
+      const crossBefore: Awaited<ReturnType<typeof snapshotTasks>> = [];
       for (const [pid, group] of projectGroups) {
         if (!inProjectScope(taskScope, pid)) {
           const reason = `Project ${pid} is outside the projects this agent may change`;
@@ -777,6 +840,7 @@ export const a2TaskPlanner = {
           continue;
         }
 
+        crossBefore.push(...(await snapshotTasks(pid, touchedBy(group))));
         const noticeBefore = await loadTasksForNotice(input.ctx, pid, group);
         const noticeCreated: Array<{ title: string; assignedToId: string | null }> = [];
 
@@ -811,12 +875,16 @@ export const a2TaskPlanner = {
               createdById: userId,
               lastEditedById: userId,
               lastEditedAt: new Date(),
+              // Written here rather than by the column default, so the version
+              // undo compares against has the precision it is read back with.
+              updatedAt: new Date(),
               clientRequestId: c.clientRequestId,
             })
-            .returning({ id: tasks.id });
+            .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
 
           if (inserted[0]?.id) {
             createdTaskIds.push(inserted[0].id);
+            versions[inserted[0].id] = inserted[0].updatedAt.toISOString();
             noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
             await input.ctx.db.insert(taskActivityLog).values({
               taskId: inserted[0].id,
@@ -845,7 +913,7 @@ export const a2TaskPlanner = {
               updatedAt: new Date(),
             })
             .where(and(eq(tasks.id, u.taskId), eq(tasks.projectId, pid)))
-            .returning({ id: tasks.id });
+            .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
           // Only a row that was really changed is reported and logged: a task id
           // from another project, or one deleted since the draft, touches nothing.
           if (!changed[0]) {
@@ -854,6 +922,7 @@ export const a2TaskPlanner = {
           }
           appliedUpdates.push(u);
           updatedTaskIds.push(u.taskId);
+          versions[u.taskId] = changed[0].updatedAt.toISOString();
           await input.ctx.db.insert(taskActivityLog).values({
             taskId: u.taskId,
             userId,
@@ -876,13 +945,14 @@ export const a2TaskPlanner = {
               updatedAt: new Date(),
             })
             .where(and(eq(tasks.id, s.taskId), eq(tasks.projectId, pid)))
-            .returning({ id: tasks.id });
+            .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
           if (!changed[0]) {
             refused.push({ kind: "statusChange", taskId: s.taskId, reason: `Task not found in project ${pid}` });
             continue;
           }
           appliedStatusChanges.push(s);
           statusChangedTaskIds.push(s.taskId);
+          versions[s.taskId] = changed[0].updatedAt.toISOString();
           await input.ctx.db.insert(taskActivityLog).values({
             taskId: s.taskId,
             userId,
@@ -916,6 +986,7 @@ export const a2TaskPlanner = {
           deletes: appliedDeletes,
         });
       }
+      storedBeforeImage = buildBeforeImage({ tasks: crossBefore });
     } else {
       // Single-project apply — original path
 
@@ -977,56 +1048,8 @@ export const a2TaskPlanner = {
     // An empty plan still needs basic write access to be a legitimate request.
     await assertProjectAccess(input.ctx, singleProjectId, "write");
 
-    // Read the rows this plan is about to change, *before* changing them.
-    //
-    // This is the whole of what makes undo a rollback rather than a delete of
-    // whatever was created: the apply row previously recorded which ids were
-    // touched and never what they held, so an edit had nothing to restore from.
-    //
-    // Not inside a transaction, because the apply below is not one either. The
-    // consequence is bounded and worth stating: if the process dies mid-apply the
-    // image describes rows that were only partly changed. That is still strictly
-    // better than the nothing that was recorded before, and making the whole
-    // apply transactional is a separate change with its own failure modes.
-    const touchedIds = [
-      ...plan.updates.map((u) => u.taskId),
-      ...plan.statusChanges.map((c) => c.taskId),
-      ...plan.deletes.filter((d) => d.dangerous).map((d) => d.taskId),
-    ];
-
-    const beforeRows = touchedIds.length
-      ? await input.ctx.db
-          .select({
-            id: tasks.id,
-            title: tasks.title,
-            description: tasks.description,
-            status: tasks.status,
-            priority: tasks.priority,
-            assignedToId: tasks.assignedToId,
-            dueDate: tasks.dueDate,
-            orderIndex: tasks.orderIndex,
-            completedAt: tasks.completedAt,
-            completedById: tasks.completedById,
-            completionNote: tasks.completionNote,
-          })
-          .from(tasks)
-          .where(
-            and(
-              inArray(tasks.id, [...new Set(touchedIds)]),
-              // Scoped to the project being applied to, like every other
-              // statement here. An apply row must not become a way to read a task
-              // from somewhere else.
-              eq(tasks.projectId, singleProjectId),
-            ),
-          )
-      : [];
-
     storedBeforeImage = buildBeforeImage({
-      tasks: beforeRows.map((r) => ({
-        ...r,
-        dueDate: r.dueDate ? r.dueDate.toISOString() : null,
-        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-      })),
+      tasks: await snapshotTasks(singleProjectId, touchedBy(plan)),
     });
 
     const noticeBefore = await loadTasksForNotice(input.ctx, singleProjectId, plan);
@@ -1064,12 +1087,16 @@ export const a2TaskPlanner = {
           createdById: userId,
           lastEditedById: userId,
           lastEditedAt: new Date(),
+          // Written here rather than by the column default, so the version
+          // undo compares against has the precision it is read back with.
+          updatedAt: new Date(),
           clientRequestId: c.clientRequestId,
         })
-        .returning({ id: tasks.id });
+        .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
 
       if (inserted[0]?.id) {
         createdTaskIds.push(inserted[0].id);
+        versions[inserted[0].id] = inserted[0].updatedAt.toISOString();
         noticeCreated.push({ title: c.title, assignedToId: c.assignedToId ?? null });
         await input.ctx.db.insert(taskActivityLog).values({
           taskId: inserted[0].id,
@@ -1114,13 +1141,14 @@ export const a2TaskPlanner = {
         .where(
           and(eq(tasks.id, u.taskId), eq(tasks.projectId, singleProjectId)),
         )
-        .returning({ id: tasks.id });
+        .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
       if (!changed[0]) {
         refused.push({ kind: "update", taskId: u.taskId, reason: "Task not found in this project" });
         continue;
       }
       appliedUpdates.push(u);
       updatedTaskIds.push(u.taskId);
+      versions[u.taskId] = changed[0].updatedAt.toISOString();
       await input.ctx.db.insert(taskActivityLog).values({
         taskId: u.taskId,
         userId,
@@ -1145,13 +1173,14 @@ export const a2TaskPlanner = {
         .where(
           and(eq(tasks.id, s.taskId), eq(tasks.projectId, singleProjectId)),
         )
-        .returning({ id: tasks.id });
+        .returning({ id: tasks.id, updatedAt: tasks.updatedAt });
       if (!changed[0]) {
         refused.push({ kind: "statusChange", taskId: s.taskId, reason: "Task not found in this project" });
         continue;
       }
       appliedStatusChanges.push(s);
       statusChangedTaskIds.push(s.taskId);
+      versions[s.taskId] = changed[0].updatedAt.toISOString();
       await input.ctx.db.insert(taskActivityLog).values({
         taskId: s.taskId,
         userId,
@@ -1199,11 +1228,15 @@ export const a2TaskPlanner = {
 
       if (!belongs) continue;
 
-      await input.ctx.db.insert(taskComments).values({
-        taskId: c.taskId,
-        content: c.content,
-        createdById: userId,
-      });
+      const [comment] = await input.ctx.db
+        .insert(taskComments)
+        .values({
+          taskId: c.taskId,
+          content: c.content,
+          createdById: userId,
+        })
+        .returning({ id: taskComments.id });
+      if (comment) createdCommentIds.push(comment.id);
     }
     } // end else (single-project path)
 
@@ -1245,14 +1278,21 @@ export const a2TaskPlanner = {
         continue;
       }
 
-      await input.ctx.db
+      // Only a dependency this apply added is recorded: one that already
+      // existed is not this plan's to take back.
+      const added = await input.ctx.db
         .insert(taskDependencies)
         .values({
           blockedTaskId: dep.blockedTaskId,
           blockingTaskId: dep.blockingTaskId,
           createdById: userId,
         })
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning({
+          blockedTaskId: taskDependencies.blockedTaskId,
+          blockingTaskId: taskDependencies.blockingTaskId,
+        });
+      createdDependencies.push(...added);
     }
 
     const resultJson = JSON.stringify({
@@ -1260,6 +1300,9 @@ export const a2TaskPlanner = {
       updatedTaskIds,
       statusChangedTaskIds,
       deletedTaskIds,
+      createdCommentIds,
+      createdDependencies,
+      versions,
       ...(refused.length ? { refused } : {}),
     });
 

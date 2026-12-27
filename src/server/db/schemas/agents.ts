@@ -88,6 +88,12 @@ export const agentTaskPlannerApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /**
+     * When this apply was undone. Undo claims the row by setting it where it is
+     * still null, so a second undo — a double click, a second tab — finds it
+     * taken instead of restoring the same snapshot over later edits.
+     */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
@@ -158,6 +164,8 @@ export const agentNotesVaultApplies = createTable(
      */
     beforeJson: text("before_json"),
     resultJson: text("result_json").notNull(),
+    /** When this apply was undone; see `agentTaskPlannerApplies.undoneAt`. */
+    undoneAt: timestamp("undone_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   }),
   (t) => [
