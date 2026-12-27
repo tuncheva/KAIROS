@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "bootstrap": "node scripts/setup.mjs",
     "build": "next build",
     "check": "pnpm run lint && tsc --noEmit && tsx scripts/check-theme.ts && tsx scripts/fix-migration-journal.ts",
     "check:theme": "tsx scripts/check-theme.ts",
@@ -119,6 +120,9 @@
     "initVersion": "7.40.0"
   },
   "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.18"
+  },
   "overrides": {
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3"
