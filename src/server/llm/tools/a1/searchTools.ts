@@ -43,6 +43,7 @@ import {
 import { loadVisibleScope, requireUser, visibleProjectsWhere } from "./scope";
 import type { A1Tool } from "./types";
 import { embedText, serializeEmbedding } from "~/server/llm/core/embeddings";
+import { ensureEmbeddingFingerprint } from "~/server/llm/core/embeddingFingerprint";
 import { fuseRankings } from "~/server/llm/core/rankFusion";
 
 const SEARCHABLE_KINDS = [
@@ -145,6 +146,8 @@ export const searchWorkspaceTool: A1Tool<
 
     // Embed the query once and reuse it for every vector-capable kind. Null when
     // no provider is configured, which leaves only the keyword arms.
+    // Vectors of another model would be compared as if they were this one's.
+    await ensureEmbeddingFingerprint(ctx.db);
     const queryEmbedding = await embedText(q, "query");
     const embeddingLiteral = queryEmbedding ? serializeEmbedding(queryEmbedding) : null;
 

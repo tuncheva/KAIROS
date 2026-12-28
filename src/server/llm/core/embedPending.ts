@@ -34,6 +34,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "~/server/db";
 import { documentChunks, documents, stickyNotes, tasks } from "~/server/db/schema";
 import { createLogger } from "~/server/logger";
+import { clearEmbeddingsIn, ensureEmbeddingFingerprint } from "./embeddingFingerprint";
 import { embedTexts, isEmbeddingConfigured, serializeEmbedding } from "./embeddings";
 
 const log = createLogger("llm.embedPending");
@@ -179,26 +180,12 @@ async function writeChunk(row: { id: number }, vector: string): Promise<boolean>
 /**
  * Clear every stored vector, so the sweep embeds every row again.
  *
- * For a change of embedding model: vectors from two models are not comparable,
- * and nothing records which model made a row's vector, so a query embedded by
- * the new model would be ranked against the old model's vectors — wrong
- * results, no error. Returns how many rows of each kind were cleared.
+ * For a change of embedding model, which `ensureEmbeddingFingerprint` now
+ * notices on its own; kept for `pnpm db:embed -- --reset`. Returns how many
+ * rows of each kind were cleared.
  */
-export async function clearEmbeddings(): Promise<Omit<EmbedPendingReport, "stoppedEarly" | "skipped">> {
-  const cleared = async (table: "tasks" | "sticky_notes" | "document_chunks") =>
-    (
-      await db.execute(
-        sql`UPDATE ${sql.identifier(table)} SET "embedding" = NULL WHERE "embedding" IS NOT NULL`,
-      )
-    ).count;
-
-  const report = {
-    tasks: await cleared("tasks"),
-    notes: await cleared("sticky_notes"),
-    chunks: await cleared("document_chunks"),
-  };
-  log.info("cleared embeddings", report);
-  return report;
+export function clearEmbeddings(): Promise<Omit<EmbedPendingReport, "stoppedEarly" | "skipped">> {
+  return clearEmbeddingsIn(db);
 }
 
 /**
@@ -213,6 +200,8 @@ export async function embedPending(
 ): Promise<EmbedPendingReport> {
   const report: EmbedPendingReport = { tasks: 0, notes: 0, chunks: 0 };
   if (!isEmbeddingConfigured()) return { ...report, skipped: "not-configured" };
+  // Vectors of another model are cleared first, so the sweep refills them.
+  await ensureEmbeddingFingerprint(db);
 
   let budget = maxRows;
 

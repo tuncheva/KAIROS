@@ -125,6 +125,16 @@ function getEmbeddingConfig(): {
   };
 }
 
+/**
+ * What the vectors written now are made of: `model@dims`, or null when
+ * embeddings are off. Stored beside the vectors (`ai_embedding_state`) so a
+ * change of model is noticed rather than mixed into the same columns.
+ */
+export function embeddingFingerprint(): string | null {
+  const config = getEmbeddingConfig();
+  return config ? `${config.model}@${String(config.dims)}` : null;
+}
+
 /** True when the embedding endpoint is configured. */
 export function isEmbeddingConfigured(): boolean {
   return getEmbeddingConfig() !== null;

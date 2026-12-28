@@ -1118,3 +1118,21 @@ export const aiReminders = createTable(
   ]
 );
 export type AiReminder = InferSelectModel<typeof aiReminders>;
+
+/**
+ * Which embedding model wrote the vectors in the database.
+ *
+ * Vectors from two models — or one model at two widths — are not comparable,
+ * and nothing in a `halfvec(2048)` column says which model wrote it. Switching
+ * `LLM_EMBEDDING_MODEL` used to leave every old vector in place, and search
+ * compared new queries against them until someone remembered
+ * `pnpm db:embed -- --reset`. One row, `key = 'vectors'`, holds `model@dims`;
+ * when the configured model differs, the vectors are cleared and the sweep
+ * refills them.
+ */
+export const aiEmbeddingState = createTable("ai_embedding_state", () => ({
+  key: varchar("key", { length: 32 }).primaryKey(),
+  /** `model@dims`, e.g. `gemini-embedding-2@2048`. */
+  fingerprint: varchar("fingerprint", { length: 255 }).notNull(),
+  updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+}));

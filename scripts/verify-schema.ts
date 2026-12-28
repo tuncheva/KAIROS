@@ -30,6 +30,7 @@ const TABLES = [
   "document_chunks",
   "calendar_connections",
   "external_events",
+  "ai_embedding_state",
 ];
 
 const COLUMNS: Array<[string, string]> = [

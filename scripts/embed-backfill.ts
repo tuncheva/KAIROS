@@ -6,9 +6,10 @@
  *   pnpm db:embed -- --reset   clear every vector first, then fill them all
  *
  * The scheduled tick does the same work 256 rows at a time; this drains the
- * whole backlog in one go — after first configuring `LLM_EMBEDDING_MODEL`, or,
- * with `--reset`, after changing the model: vectors from two models are not
- * comparable, and nothing records which model made a row's vector.
+ * whole backlog in one go — after first configuring `LLM_EMBEDDING_MODEL`, or
+ * after changing it. A change of model is noticed on its own: the model that
+ * wrote the vectors is recorded (`ai_embedding_state`), and vectors of another
+ * model are cleared before the first fill. `--reset` clears them regardless.
  *
  * Safe to interrupt and re-run without `--reset`: it only ever fills NULLs.
  * Stops at the first failed request — usually a rate limit — and says so; run
