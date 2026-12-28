@@ -1,4 +1,4 @@
-import { ArcElement, BarElement, CategoryScale, Chart as ChartJS, Legend, LinearScale, Tooltip } from "chart.js";
+import { ArcElement, BarController, BarElement, CategoryScale, Chart as ChartJS, DoughnutController, Legend, LinearScale, Tooltip } from "chart.js";
 
 class ChartJsRegistry {
   private registered = false;
@@ -6,7 +6,7 @@ class ChartJsRegistry {
   ensureRegistered() {
     if (this.registered) return;
 
-    ChartJS.register(ArcElement, BarElement, CategoryScale, LinearScale, Tooltip, Legend);
+    ChartJS.register(ArcElement, BarController, BarElement, DoughnutController, CategoryScale, LinearScale, Tooltip, Legend);
 
     // Disable animations to prevent potential callback errors
     ChartJS.defaults.animation = false;
