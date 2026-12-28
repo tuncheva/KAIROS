@@ -120,6 +120,18 @@ describe("parseAndValidate", () => {
     expect(simpleCompletion).toHaveBeenCalledTimes(1);
   });
 
+  it("repairs on the chain that wrote the output, not the fast model", async () => {
+    // On the fast tier, Gemini's flash-lite repaired flash's output, and
+    // "valid after repair" measured two models at once.
+    simpleCompletion.mockResolvedValueOnce('{"name":"a","count":1}');
+
+    await parseAndValidate("{name: 'a', count: 1}", Schema);
+
+    const opts = simpleCompletion.mock.calls[0]![2] as { tier?: string; model?: string };
+    expect(opts.tier).toBe("strong");
+    expect(opts.model).toBeUndefined();
+  });
+
   it("repairs output that parses but violates the schema", async () => {
     simpleCompletion.mockResolvedValueOnce('{"name":"a","count":2}');
 

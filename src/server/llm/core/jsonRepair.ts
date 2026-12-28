@@ -143,13 +143,16 @@ export async function parseAndValidate<T>(
           "You are a JSON repair assistant. The user will give you an invalid JSON string and the error. Return ONLY the corrected valid JSON — no explanations, no fences, no extra text.",
           `Original:\n${current}\n\nError:\n${errorMsg}`,
           {
+            // The chain that wrote the output repairs it. On the fast tier the
+            // repair was another model's (on Gemini, flash-lite fixing flash),
+            // so "valid after repair" measured two models at once — and an
+            // evaluation comparing models could not tell them apart. Not
+            // pinned to the id the provider reported: that need not be an id
+            // the provider accepts back.
             model: opts?.model,
-            // Short, mechanical, and on the critical path: the answer has
-            // already streamed and the user is waiting on this before the turn
-            // resolves. `modelClient` names JSON repair as fast-tier work; it
-            // simply was never asked for one, so a stray brace cost a full
-            // reasoning pass.
-            tier: "fast",
+            tier: "strong",
+            // Repair is mechanical: no reasoning pass for a stray brace.
+            reasoningEffort: "low",
             temperature: 0,
             jsonMode: true,
             signal: opts?.signal,

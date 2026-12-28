@@ -1461,6 +1461,7 @@ export async function simpleCompletion(
     model?: string;
     /** Which model chain to use. Short, mechanical prompts belong on "fast". */
     tier?: "fast" | "strong";
+    reasoningEffort?: ChatRequest["reasoningEffort"];
     temperature?: number;
     jsonMode?: boolean;
     maxTokens?: number;
@@ -1475,6 +1476,7 @@ export async function simpleCompletion(
     ],
     model: opts?.model,
     tier: opts?.tier,
+    reasoningEffort: opts?.reasoningEffort,
     temperature: opts?.temperature,
     jsonMode: opts?.jsonMode,
     maxTokens: opts?.maxTokens,
