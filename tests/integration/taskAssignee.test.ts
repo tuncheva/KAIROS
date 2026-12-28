@@ -100,10 +100,10 @@ describeIntegration("task assignee", () => {
   });
 
   it("tells the panel what the caller may do with tasks", async () => {
-    // A view-only mentor has project write access (every member does) but
-    // neither task flag; the panel hid nothing on that basis.
+    // A view-only mentor holds no content flag, so no project write access
+    // either, and neither task flag.
     const mentor = await h.caller(mentorId).project.getById({ id: orgProjectId });
-    expect(mentor.userHasWriteAccess).toBe(true);
+    expect(mentor.userHasWriteAccess).toBe(false);
     expect(mentor.userCanEditTasks).toBe(false);
     expect(mentor.userCanCreateTasks).toBe(false);
 
