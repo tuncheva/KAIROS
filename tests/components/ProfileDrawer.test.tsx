@@ -174,3 +174,12 @@ describe("ProfileDrawer — messaging is gated on a connection", () => {
     expect(screen.queryByText(/follow each other/i)).not.toBeInTheDocument();
   });
 });
+
+/** The membership role was printed as its enum value ("member at Kairos"). */
+describe("ProfileDrawer — role", () => {
+  it("names the role in words instead of the enum value", () => {
+    render(<ProfileDrawer userId="u1" onClose={vi.fn()} />);
+    expect(screen.getByText("Member at Kairos")).toBeInTheDocument();
+    expect(screen.queryByText("member at Kairos")).not.toBeInTheDocument();
+  });
+});

@@ -46,6 +46,16 @@ import { DRAWER_EXIT_MS, exitDurationMs } from "~/components/ui/drawerExit";
 
 type TabId = "shared" | "activity" | "followers";
 
+/** A membership role → its name under `org`; the enum value is never shown. */
+const ORG_ROLE_KEYS: Partial<Record<string, string>> = {
+  admin: "roleAdmin",
+  worker: "roleWorker",
+  mentor: "roleMentor",
+  guest: "roleGuest",
+  // `org` names an ordinary member "Member" under the worker key.
+  member: "roleWorker",
+};
+
 const STAMP = "kairos-stamp text-[10px] tracking-[0.14em] text-fg-tertiary";
 
 function initialOf(name: string | null | undefined): string {
@@ -88,6 +98,7 @@ export function ProfileDrawer({
   onClose: () => void;
 }) {
   const t = useTranslations("profile");
+  const tOrg = useTranslations("org");
   const router = useRouter();
   const toast = useToast();
   const titleId = useId();
@@ -317,7 +328,7 @@ export function ProfileDrawer({
                     {full?.role && full.organization ? (
                       <p className="mt-1 text-[13px] text-fg-secondary">
                         {t("roleAt", {
-                          role: full.role,
+                          role: ORG_ROLE_KEYS[full.role] ? tOrg(ORG_ROLE_KEYS[full.role]!) : full.role,
                           org: full.organization.name,
                         })}
                       </p>
