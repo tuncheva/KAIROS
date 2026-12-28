@@ -114,6 +114,9 @@ export function toProcessEnv(p: ProcessEnv): Record<string, string> {
   };
 }
 
+/** An unset or empty variable is absent (toProcessEnv writes "" for null). */
+const nonEmpty = (v: string | undefined): string | null => (v === undefined || v === "" ? null : v);
+
 export function fromProcessEnv(env: NodeJS.ProcessEnv): ProcessEnv {
   const need = (name: string): string => {
     const v = env[name];
@@ -126,9 +129,9 @@ export function fromProcessEnv(env: NodeJS.ProcessEnv): ProcessEnv {
     model: need("EXP_MODEL"),
     systems: need("EXP_SYSTEMS").split(",") as SystemId[],
     reps: int(env.EXP_REPS) ?? 1,
-    langs: (env.EXP_LANGS || "bg,en").split(",") as Lang[],
+    langs: (nonEmpty(env.EXP_LANGS) ?? "bg,en").split(",") as Lang[],
     pilot: env.EXP_PILOT === "1",
-    filter: env.EXP_FILTER || null,
+    filter: nonEmpty(env.EXP_FILTER),
     dry: env.EXP_DRY === "1",
     rpm: int(env.EXP_RPM) ?? DEFAULT_RPM,
     tpm: int(env.EXP_TPM) ?? DEFAULT_TPM,

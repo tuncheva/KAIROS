@@ -271,7 +271,7 @@ function run(a: Args): void {
   }
   const runDir = path.join(RUNS_DIR, manifest.runId);
   manifest.llmEnv = Object.fromEntries(
-    Object.entries(llmEnv(manifest, "<model>")).filter(([k]) => !/KEY/.test(k)),
+    Object.entries(llmEnv(manifest, "<model>")).filter(([k]) => !k.includes("KEY")),
   );
   writeManifest(runDir, manifest);
 
