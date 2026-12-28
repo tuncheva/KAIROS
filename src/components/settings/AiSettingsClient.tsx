@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { scheduleErrorKey } from "~/lib/scheduleErrors";
+
 import {
   GLOBAL_SCOPE,
   INSTRUCTION_SCOPE,
@@ -147,7 +149,7 @@ export function AiSettingsClient() {
     id: schedule.kind,
     title: t(SCHEDULE_LABELS[schedule.kind].title),
     desc: schedule.lastError
-      ? t("lastFailed", { error: schedule.lastError })
+      ? t("lastFailed", { error: t(scheduleErrorKey(schedule.lastError)) })
       : t(SCHEDULE_LABELS[schedule.kind].description),
     descText: t(SCHEDULE_LABELS[schedule.kind].description),
     control: (

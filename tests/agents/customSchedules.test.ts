@@ -33,21 +33,39 @@ const loopResult = {
   exhausted: false,
 };
 
-vi.mock("~/server/llm/core/toolLoop", () => ({
-  runToolLoop: (opts: Record<string, unknown>) => {
-    loopCalls.push(opts);
-    if (loopResult.content === "__throw__") {
-      return Promise.reject(new Error("model unavailable"));
-    }
-    return Promise.resolve(loopResult);
-  },
-}));
+// No Redis and no real environment: the limiter is only asked which window
+// it is charging.
+vi.mock("~/env", () => ({ env: { AI_RATE_LIMIT: 50 } }));
 
-const {
-  runCustomSchedule,
-  MAX_PROMPT_CHARS,
-  SCHEDULED_TOOL_ALLOWLIST,
-} = await import("~/server/llm/scheduled/customSchedules");
+/** What the run's frame looked like from inside the loop. */
+const frame = { system: false, callsAllowed: 0 };
+
+vi.mock("~/server/llm/core/toolLoop", async () => {
+  const { isSystemAiBudget } = await import("~/server/security/rateLimit");
+  const { chargeModelCall } = await import("~/server/llm/core/runBudget");
+  return {
+    runToolLoop: (opts: Record<string, unknown>) => {
+      loopCalls.push(opts);
+      frame.system = isSystemAiBudget();
+      frame.callsAllowed = 0;
+      try {
+        for (let i = 0; i < 20; i++) {
+          chargeModelCall();
+          frame.callsAllowed++;
+        }
+      } catch {
+        // The ceiling refused the next call.
+      }
+      if (loopResult.content === "__throw__") {
+        return Promise.reject(new Error("model unavailable"));
+      }
+      return Promise.resolve(loopResult);
+    },
+  };
+});
+
+const { runCustomSchedule, MAX_PROMPT_CHARS, SCHEDULED_TOOL_ALLOWLIST } =
+  await import("~/server/llm/scheduled/customSchedules");
 const { A1_WRITE_TOOLS, a1WorkspaceConciergeProfile } = await import(
   "~/server/llm/profiles/a1WorkspaceConcierge"
 );
@@ -148,12 +166,17 @@ describe("what a saved question can reach", () => {
     reset();
     await run();
 
-    const tools = (loopCalls[0]?.tools as Array<{ name: string }>).map((t) => t.name);
+    const tools = (loopCalls[0]?.tools as Array<{ name: string }>).map(
+      (t) => t.name,
+    );
     const registry = loopCalls[0]?.registry as Record<string, unknown>;
 
-    expect([...A1_WRITE_TOOLS].sort()).toEqual(
-      ["cancelReminder", "forgetFact", "rememberFact", "scheduleReminder"],
-    );
+    expect([...A1_WRITE_TOOLS].sort()).toEqual([
+      "cancelReminder",
+      "forgetFact",
+      "rememberFact",
+      "scheduleReminder",
+    ]);
     for (const name of A1_WRITE_TOOLS) {
       expect(a1WorkspaceConciergeProfile.draftToolAllowlist).toContain(name);
       expect(tools).not.toContain(name);
@@ -161,6 +184,16 @@ describe("what a saved question can reach", () => {
     }
     // Reading reminders is still a read.
     expect(tools).toContain("listReminders");
+  });
+
+  it("charges the system window and stops at the scheduled call ceiling", async () => {
+    // ADR-0010: the loop's later iterations belong to the system window, not
+    // the user's interactive one. ADR-0011: at most 6 model calls per run.
+    reset();
+    await run();
+
+    expect(frame.system).toBe(true);
+    expect(frame.callsAllowed).toBe(6);
   });
 
   it("caps how many tool calls one unattended run may make", async () => {

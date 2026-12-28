@@ -26,6 +26,7 @@ import { toPlainText } from "~/server/llm/core/plainText";
 import type { TRPCContext } from "~/server/api/trpc";
 import { createLogger } from "~/server/logger";
 import { runToolLoop } from "~/server/llm/core/toolLoop";
+import { asScheduledRun } from "./scheduledRun";
 import {
   A1_WRITE_TOOLS,
   a1WorkspaceConciergeProfile,
@@ -151,7 +152,10 @@ export async function runCustomSchedule(input: {
   const prompt = input.prompt.slice(0, MAX_PROMPT_CHARS);
 
   try {
-    const result = await runToolLoop({
+    // Charged to the system window and bounded by the scheduled ceilings
+    // (ADR-0010, ADR-0011): without the frame, the loop's later iterations
+    // were charged to the user's interactive budget.
+    const result = await asScheduledRun(() => runToolLoop({
       ctx: input.ctx,
       userId: input.userId,
       messages: [
@@ -179,7 +183,7 @@ export async function runCustomSchedule(input: {
       temperature: 0.3,
       maxTokens: 1_500,
       purpose: "a6.customSchedule",
-    });
+    }));
 
     const text = toPlainText(result.content);
 

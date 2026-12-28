@@ -175,6 +175,11 @@ export function withSystemAiBudget<T>(fn: () => Promise<T>): Promise<T> {
   return budgetScope.run("system", fn);
 }
 
+/** True inside {@link withSystemAiBudget}: extra calls go to the system window. */
+export function isSystemAiBudget(): boolean {
+  return budgetScope.getStore() === "system";
+}
+
 // ---------------------------------------------------------------------------
 // B-4 — the system budget
 // ---------------------------------------------------------------------------

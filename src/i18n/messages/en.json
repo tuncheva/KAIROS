@@ -1194,6 +1194,17 @@
       "previewBrief": "Send me one now",
       "sending": "Sending…",
       "lastFailed": "Last run failed: {error}",
+      "scheduleErrors": {
+        "AI_UNAVAILABLE": "the AI service was unavailable",
+        "AI_NOT_CONFIGURED": "the AI assistant is not set up on this server",
+        "AI_BAD_REQUEST": "the AI service could not process the request",
+        "AI_TRUNCATED": "the answer came out too long",
+        "AI_BUDGET_EXCEEDED": "the run took too long and was stopped",
+        "AI_FAILED": "something went wrong while it ran",
+        "EMAIL_MISSING": "your account has no email address",
+        "EMAIL_FAILED": "the email could not be delivered",
+        "EMAIL_TURNED_OFF": "the email could not be delivered several times in a row, so it now arrives in the app"
+      },
       "memoryTitle": "What the assistant remembers",
       "memoryDescription": "Only things you asked it to remember. Delete anything you'd rather it forgot.",
       "memoryEmpty": "Nothing yet. Say \"remember that…\" in a chat and it will show up here.",
