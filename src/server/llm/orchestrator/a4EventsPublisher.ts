@@ -32,6 +32,7 @@ import {
   agentEventsPublisherApplies,
 } from "~/server/db/schema";
 import {
+  invalidPlanError,
   createDraftId,
   requireUserId,
   computePlanHash,
@@ -126,10 +127,7 @@ export const a4EventsPublisher = {
     });
 
     if (!parseResult.success) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Invalid A4 plan JSON: ${parseResult.error}`,
-      });
+      throw invalidPlanError("A4", parseResult.error);
     }
 
     // Server-side guardrail: only allow deletes for events the user owns

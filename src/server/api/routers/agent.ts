@@ -221,12 +221,15 @@ export const agentRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return runAgentTurn({
+      const { handoffErrors: _forTheLog, handoffFailures, ...result } = await runAgentTurn({
         ctx,
         message: input.message,
         scope: input.projectId ? { projectId: input.projectId } : undefined,
         conversationHistory: input.conversationHistory,
       });
+      // Like the chat route: which agent failed and a code, never the
+      // upstream text (a Zod dump, a provider body).
+      return { ...result, handoffErrors: handoffFailures };
     }),
 
   /**

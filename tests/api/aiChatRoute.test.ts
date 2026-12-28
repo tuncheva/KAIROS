@@ -77,6 +77,7 @@ function turnResult(summary: string) {
     a1: { answer: { summary } },
     plans: [],
     handoffErrors: [],
+    handoffFailures: [],
   };
 }
 
@@ -363,16 +364,20 @@ describe("POST /api/ai/chat — what a failure tells the user", () => {
     expect(text).not.toContain("10.0.0.4");
   });
 
-  it("replaces a sub-agent's raw error with a code", async () => {
+  it("replaces a sub-agent's raw error with its agent and a code", async () => {
     runAgentTurn.mockResolvedValue({
       ...turnResult("Готово."),
-      handoffErrors: ["Invalid A2 plan JSON: Exhausted repair attempts"],
+      handoffErrors: ["The assistant could not produce a valid plan: [{\"code\":\"invalid_type\"}]"],
+      handoffFailures: [{ agent: "task_planner", code: "AI_FAILED" }],
     });
 
     const text = await (await POST(chatRequest({ message: "Планирай" }))).text();
 
-    expect(events(text).at(-1)?.data).toMatchObject({ handoffErrors: [{ code: "AI_FAILED" }] });
-    expect(text).not.toContain("Exhausted repair attempts");
+    expect(events(text).at(-1)?.data).toMatchObject({
+      handoffErrors: [{ agent: "task_planner", code: "AI_FAILED" }],
+    });
+    expect(text).not.toContain("invalid_type");
+    expect(text).not.toContain("handoffFailures");
   });
 
   it("refuses an over-long message with a code", async () => {

@@ -44,6 +44,7 @@ import { loadAgentConfigSource } from "~/server/llm/agents/config";
 import { notifyProjectLifecycle } from "~/server/notifications/workNotices";
 
 import {
+  invalidPlanError,
   computePlanHash,
   createDraftId,
   mintConfirmationToken,
@@ -159,10 +160,7 @@ export const a6ProjectManager = {
     });
 
     if (!parseResult.success) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Invalid A6 plan JSON: ${parseResult.error}`,
-      });
+      throw invalidPlanError("A6", parseResult.error);
     }
 
     const raw = parseResult.data;

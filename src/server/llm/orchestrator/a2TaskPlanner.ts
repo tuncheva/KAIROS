@@ -53,6 +53,7 @@ import {
   organizationMembers,
 } from "~/server/db/schema";
 import {
+  invalidPlanError,
   createDraftId,
   requireUserId,
   computePlanHash,
@@ -453,10 +454,7 @@ export const a2TaskPlanner = {
     });
 
     if (!parseResult.success) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Invalid A2 plan JSON: ${parseResult.error}`,
-      });
+      throw invalidPlanError("A2", parseResult.error);
     }
 
     // Everything the model must not be trusted to produce is filled in here:

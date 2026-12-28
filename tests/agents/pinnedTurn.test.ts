@@ -135,6 +135,8 @@ describe("Auto — unchanged by the picker", () => {
 
     expect(result.plans).toEqual([]);
     expect(result.handoffErrors).toEqual(["planner exploded"]);
+    // What a user may see: the agent and a code, not the message.
+    expect(result.handoffFailures).toEqual([{ agent: "task_planner", code: "AI_FAILED" }]);
   });
 });
 

@@ -36,7 +36,27 @@ beforeEach(() => {
   autoApplyNotesPlan.mockResolvedValue({ changed: 1 });
 });
 
+const { invalidPlanError } = await import("~/server/llm/orchestrator/shared");
+
 describe("dispatchHandoffs", () => {
+  it("names the failed agent with a code, and keeps the schema detail out of the message", async () => {
+    const zodDump = '[{"code":"invalid_type","path":["tasks",0,"title"]}]';
+    taskPlannerDraft.mockRejectedValue(invalidPlanError("A2", new Error(zodDump)));
+
+    const { plans, handoffErrors, handoffFailures } = await dispatchHandoffs(INPUT, HANDOFFS, {
+      autoApply: false,
+    });
+
+    expect(plans.map((p) => p.kind)).toEqual(["notes"]);
+    expect(handoffFailures).toEqual([{ agent: "task_planner", code: "AI_FAILED" }]);
+    // The log and the evaluation still get the detail…
+    expect(handoffErrors[0]).toContain("invalid_type");
+    // …but the error a tRPC caller would see says only what happened.
+    const err = invalidPlanError("A2", new Error(zodDump));
+    expect(err.code).toBe("BAD_REQUEST");
+    expect(err.message).not.toContain("invalid_type");
+  });
+
   it("drafts without applying anything when autoApply is false", async () => {
     const { plans, handoffErrors } = await dispatchHandoffs(INPUT, HANDOFFS, { autoApply: false });
 

@@ -21,6 +21,7 @@
 import { TRPCError } from "@trpc/server";
 
 import { createLogger } from "~/server/logger";
+import { aiErrorCode, type AiErrorCode } from "~/server/llm/core/errorCodes";
 import { pageHandoffContext } from "~/server/llm/prompts/pageContext";
 import type {
   A1Output,
@@ -116,9 +117,20 @@ export type AgentTurnResult = {
    * the thing to read.
    */
   plan?: AgentPlan;
-  /** One entry per handoff that failed, so the UI can say which and why. */
+  /**
+   * One entry per handoff that failed, as text for the log and the
+   * evaluation. Never shown to a user: it carries upstream messages.
+   */
   handoffErrors: string[];
+  /** The same failures as the user may see them: which agent, and a code. */
+  handoffFailures: HandoffFailure[];
 };
+
+/** A failed handoff, safe to show: the agent and a code the client translates. */
+export interface HandoffFailure {
+  agent: TargetAgent;
+  code: AiErrorCode;
+}
 
 export interface AgentTurnInput extends Omit<AgentDraftInput, "agentId"> {
   /** Fires when a sub-agent starts, so a streaming caller can show progress. */
@@ -143,8 +155,12 @@ export interface AgentTurnInput extends Omit<AgentDraftInput, "agentId"> {
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof TRPCError) return err.message;
-  if (err instanceof Error) return err.message;
+  if (err instanceof TRPCError || err instanceof Error) {
+    // A plan that did not parse keeps its schema detail on `cause`; the
+    // evaluation and the log want it, a user never sees this text.
+    const cause = err.cause instanceof Error ? `: ${err.cause.message}` : "";
+    return `${err.message}${cause}`;
+  }
   return "The sub-agent failed to produce a plan.";
 }
 
@@ -307,7 +323,14 @@ async function runPinnedTurn(
     handoffs: [handoff],
   } as A1Output;
 
-  return { draftId: plan.draftId, a1, plans: [plan], plan, handoffErrors: [] };
+  return {
+    draftId: plan.draftId,
+    a1,
+    plans: [plan],
+    plan,
+    handoffErrors: [],
+    handoffFailures: [],
+  };
 }
 
 /**
@@ -331,11 +354,14 @@ export async function runAgentTurn(
   const a1 = outputJson;
 
   if (a1.intent.type !== "handoff" || a1.handoffs.length === 0) {
-    return { draftId, a1, plans: [], handoffErrors: [] };
+    return { draftId, a1, plans: [], handoffErrors: [], handoffFailures: [] };
   }
 
-  const { plans, handoffErrors } = await dispatchHandoffs(input, a1.handoffs);
-  return { draftId, a1, plans, plan: plans[0], handoffErrors };
+  const { plans, handoffErrors, handoffFailures } = await dispatchHandoffs(
+    input,
+    a1.handoffs,
+  );
+  return { draftId, a1, plans, plan: plans[0], handoffErrors, handoffFailures };
 }
 
 /**
@@ -350,7 +376,11 @@ export async function dispatchHandoffs(
   input: AgentTurnInput,
   requested: HandoffPlan[],
   opts?: DispatchOptions,
-): Promise<{ plans: AgentPlan[]; handoffErrors: string[] }> {
+): Promise<{
+  plans: AgentPlan[];
+  handoffErrors: string[];
+  handoffFailures: HandoffFailure[];
+}> {
   const handoffs = requested.slice(0, MAX_SUB_AGENTS);
 
   // Concurrently, bounded by `MAX_SUB_AGENTS`.
@@ -375,6 +405,7 @@ export async function dispatchHandoffs(
   // single-plan client renders, and that has to stay the plan A1 asked for first.
   const plans: AgentPlan[] = [];
   const handoffErrors: string[] = [];
+  const handoffFailures: HandoffFailure[] = [];
 
   settled.forEach((outcome, i) => {
     if (outcome.status === "fulfilled") {
@@ -386,7 +417,11 @@ export async function dispatchHandoffs(
       err: outcome.reason,
     });
     handoffErrors.push(errorText(outcome.reason));
+    handoffFailures.push({
+      agent: handoffs[i]!.targetAgent,
+      code: aiErrorCode(outcome.reason),
+    });
   });
 
-  return { plans, handoffErrors };
+  return { plans, handoffErrors, handoffFailures };
 }

@@ -103,28 +103,6 @@ function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-/**
- * Sub-agent failures as the client may see them.
- *
- * Entries were raw `err.message` strings — a Zod dump, "Exhausted repair
- * attempts", a provider body — glued under the answer. A string becomes a bare
- * code here; an entry that already carries an agent and a code passes through.
- */
-function publicHandoffErrors(
-  errors: ReadonlyArray<unknown>,
-): Array<{ agent?: string; code: string }> {
-  return errors.map((entry) => {
-    if (entry && typeof entry === "object" && "code" in entry) {
-      const { agent, code } = entry as { agent?: unknown; code?: unknown };
-      return {
-        ...(typeof agent === "string" ? { agent } : {}),
-        code: typeof code === "string" ? code : "AI_FAILED",
-      };
-    }
-    return { code: "AI_FAILED" };
-  });
-}
-
 /** The assistant row for a turn: A1's output, plus the sub-agents' replies when there are any. */
 function storedTurn(result: AgentTurnResult) {
   const replies = handoffReplies(result.plans);
@@ -417,7 +395,10 @@ export async function POST(request: Request) {
         if (!request.signal.aborted) turn = { result, latencyMs, usage: meter.usage() };
         send("result", {
           ...result,
-          handoffErrors: publicHandoffErrors(result.handoffErrors),
+          // Which agent failed and a code the client translates — never the
+          // upstream text in `handoffErrors`, which is for the log.
+          handoffErrors: result.handoffFailures,
+          handoffFailures: undefined,
           conversationId,
           latencyMs,
         });

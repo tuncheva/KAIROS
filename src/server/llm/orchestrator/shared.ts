@@ -108,6 +108,22 @@ export interface PdfTaskInput {
   message?: string;
 }
 
+/**
+ * A specialist's model output that did not match its plan schema.
+ *
+ * The message used to carry the Zod dump (`Invalid A2 plan JSON: [{"code":…`),
+ * and a tRPC caller saw it as the error text. The detail goes to the log and
+ * rides on `cause` for the evaluation; the message says only what happened.
+ */
+export function invalidPlanError(agent: string, error: unknown): TRPCError {
+  log.warn("plan output did not match its schema", { agent, error: String(error) });
+  return new TRPCError({
+    code: "BAD_REQUEST",
+    message: "The assistant could not produce a valid plan. Please try again.",
+    cause: error instanceof Error ? error : new Error(String(error)),
+  });
+}
+
 export function createDraftId() {
   return `draft_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
