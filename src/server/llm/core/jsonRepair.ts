@@ -32,8 +32,8 @@ const log = createLogger("llm.json");
 const MAX_REPAIRS = 2;
 
 /** How much bigger the second attempt gets after a truncated first attempt. */
-const TRUNCATION_RETRY_MULTIPLIER = 2;
-const MAX_RETRY_TOKENS = 16_384;
+export const TRUNCATION_RETRY_MULTIPLIER = 2;
+export const MAX_RETRY_TOKENS = 16_384;
 
 /**
  * Extract a JSON value from text that may carry markdown fences or commentary.

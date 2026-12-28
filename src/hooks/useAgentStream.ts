@@ -58,7 +58,11 @@ export interface AgentTurnPayload {
   plans: AgentPlan[];
   /** The first plan, for callers that only render one. */
   plan?: AgentPlan;
-  handoffErrors: string[];
+  /**
+   * Sub-agents that failed. Codes, not messages: the server no longer sends
+   * the raw error text (a bare string is from an older server).
+   */
+  handoffErrors: Array<string | { agent?: string; code: string }>;
   conversationId: string;
   latencyMs: number;
 }
@@ -96,8 +100,11 @@ export interface AgentStreamHandlers {
   onAnswerDelta?: (text: string) => void;
   onResult: (payload: AgentTurnPayload) => void;
   /**
-   * `code` is the server's machine-readable reason when it sent one, e.g.
-   * "AI_UNAVAILABLE" once every model in the chain has failed.
+   * `code` is the machine-readable reason, for the caller to translate:
+   * the server's (`AI_UNAVAILABLE`, `MESSAGE_TOO_LONG`, …) or one of this
+   * hook's own (`SESSION_EXPIRED`, `CONNECTION_CLOSED`, `NETWORK`). `message`
+   * is English, for logs and for a caller that knows no code — never for
+   * the bubble.
    */
   onError: (message: string, isRateLimit: boolean, code?: string) => void;
 }
@@ -201,6 +208,7 @@ export function useAgentStream(handlers: AgentStreamHandlers) {
         handlersRef.current.onError(
           detail?.error ?? `Request failed (${String(response.status)})`,
           response.status === 429,
+          detail?.code ?? (response.status === 429 ? "TOO_MANY_REQUESTS" : undefined),
         );
         return;
       }
@@ -215,6 +223,7 @@ export function useAgentStream(handlers: AgentStreamHandlers) {
         handlersRef.current.onError(
           "Your session has expired. Please sign in again.",
           false,
+          "SESSION_EXPIRED",
         );
         return;
       }
@@ -280,7 +289,11 @@ export function useAgentStream(handlers: AgentStreamHandlers) {
       // A stream that ends without a terminal event means the connection dropped
       // mid-turn; say so rather than leaving the thinking indicator forever.
       if (!sawResult) {
-        handlersRef.current.onError("The connection closed before the assistant finished.", false);
+        handlersRef.current.onError(
+          "The connection closed before the assistant finished.",
+          false,
+          "CONNECTION_CLOSED",
+        );
       }
     } catch (err) {
       // An abort is the user's own doing (new message, unmounted) — not an error.
@@ -288,6 +301,7 @@ export function useAgentStream(handlers: AgentStreamHandlers) {
       handlersRef.current.onError(
         err instanceof Error ? err.message : "Request failed",
         false,
+        "NETWORK",
       );
     } finally {
       setIsStreaming(false);

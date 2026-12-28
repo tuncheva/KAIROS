@@ -36,10 +36,14 @@
 
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { env } from "~/env";
 import { createLogger } from "~/server/logger";
 import { currentUserReasoningEffort } from "./effortScope";
 import { resolveLlmConfig, type ResolvedLlmLane } from "./providers";
+import { anySignal, chargeModelCall, currentRunSignal } from "./runBudget";
+import { recordModelCall } from "./usageMeter";
 
 const log = createLogger("llm");
 
@@ -166,7 +170,12 @@ const TEMPLATE_EFFORT_LADDER = ["low", "medium", "high"] as const;
 const REASONING_EFFORT_MODELS: ReadonlyArray<
   readonly [
     prefix: string,
-    spec: { supported: readonly string[]; strongDefault: string },
+    spec: {
+      supported: readonly string[];
+      strongDefault: string;
+      /** The fast tier's rung when it is not simply the lowest at or below "low". */
+      fastDefault?: string;
+    },
   ]
 > = [
   ["DeepSeek-V4-Flash", { supported: ["low", "medium", "high"], strongDefault: "medium" }],
@@ -178,6 +187,26 @@ const REASONING_EFFORT_MODELS: ReadonlyArray<
     "gpt-oss",
     { supported: ["low", "medium", "high"], strongDefault: "medium" },
   ],
+  // Gemini's OpenAI-compatible endpoint maps `reasoning_effort` onto the
+  // model's thinking level. Without these rows nothing was sent, and the
+  // composer's effort menu did nothing on the default provider. Ladders from
+  // Google's model pages (2026-12-26), unverified until `pnpm llm:probe` runs
+  // with a key. The exact ids come first: the first matching prefix wins.
+  //
+  // 3.5 Flash-Lite: minimal (its own default) / low / medium / high.
+  [
+    "gemini-3.5-flash-lite",
+    {
+      supported: ["minimal", "low", "medium", "high"],
+      strongDefault: "low",
+      fastDefault: "minimal",
+    },
+  ],
+  // 3.8 Flash: low / medium (its default) / high; "minimal" is an error.
+  ["gemini-3.8-flash", { supported: ["low", "medium", "high"], strongDefault: "medium" }],
+  // Any other Gemini 3 model, 3.1 Flash-Lite among them: low and high are the
+  // rungs every one of them documents; "medium" is refused on some.
+  ["gemini-3", { supported: ["low", "high"], strongDefault: "high" }],
 ];
 
 /**
@@ -195,7 +224,7 @@ function nearestSupportedEffort(
   supported: readonly string[],
 ): string {
   if (supported.includes(requested)) return requested;
-  const ladder = ["low", "medium", "high", "max"];
+  const ladder = ["minimal", "low", "medium", "high", "max"];
   const wanted = ladder.indexOf(requested);
   if (wanted < 0) return supported[0]!;
   for (let i = wanted - 1; i >= 0; i--) {
@@ -221,12 +250,49 @@ function reasoningEffortFor(
   // still resolved onto the model's own ladder, like every other source.
   if (override) return nearestSupportedEffort(override, spec.supported);
   if (tier === "fast") {
-    return nearestSupportedEffort(FAST_TIER_REASONING_EFFORT, spec.supported);
+    return (
+      spec.fastDefault ??
+      nearestSupportedEffort(FAST_TIER_REASONING_EFFORT, spec.supported)
+    );
   }
   const configured = configuredStrongEffort();
   return configured
     ? nearestSupportedEffort(configured, spec.supported)
     : spec.strongDefault;
+}
+
+/**
+ * Whether the primary model has a dial for how hard it thinks.
+ *
+ * The composer's effort menu reads this: on a model with no dial the choice
+ * was decorative, sent nowhere.
+ */
+export function reasoningEffortSupported(): boolean {
+  let model: string | undefined;
+  try {
+    model = config().models[0];
+  } catch {
+    return false;
+  }
+  if (!model) return false;
+  const bare = model.slice(model.lastIndexOf("/") + 1);
+  return (
+    REASONING_EFFORT_MODELS.some(([prefix]) => bare.startsWith(prefix)) ||
+    CHAT_TEMPLATE_KWARGS.some(([prefix, kwargs]) => bare.startsWith(prefix) && "thinking" in kwargs)
+  );
+}
+
+/**
+ * Gemini 3 and later run at their default temperature, 1.0.
+ *
+ * Google: "for all Gemini 3 models, we strongly recommend keeping the
+ * temperature parameter at its default value of 1.0" — below it, looping or
+ * degraded performance — and from 3.6 on it is ignored. The client sent 0.2
+ * (0 for JSON repair) to every model.
+ */
+function keepsDefaultTemperature(model: string): boolean {
+  const bare = model.slice(model.lastIndexOf("/") + 1);
+  return /^gemini-(?!1\.|2\.)/.test(bare);
 }
 
 /**
@@ -322,8 +388,17 @@ function resolveCandidates(req: ChatRequest): Candidate[] {
 
 /** True when the AI features have enough configuration to run at all. */
 export function isLlmConfigured(): boolean {
-  const { baseUrl, apiKey, models } = config();
-  return Boolean(baseUrl && apiKey && models.length > 0);
+  try {
+    const { baseUrl, apiKey, models } = config();
+    return Boolean(baseUrl && apiKey && models.length > 0);
+  } catch (err) {
+    // An unknown LLM_PROVIDER. Asked before a turn starts, so a throw here was
+    // a bare 500; it is a configuration the assistant cannot run on.
+    log.error("LLM configuration is invalid — every AI feature will fail", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +466,17 @@ export interface ToolCall {
   name: string;
   /** Raw JSON string as emitted by the model; parse defensively. */
   arguments: string;
+  /**
+   * Provider data that has to travel back with this call, untouched — the
+   * wire's `extra_content`.
+   *
+   * Gemini 3 and 4 put a `thought_signature` here (`extra_content.google`) and
+   * answer the next request of the turn with a 400 when the first call of a
+   * step comes back without it, which on a tool loop is every turn that used a
+   * tool. Opaque on purpose: nothing reads it, it is only carried from the
+   * response into the history the loop sends next.
+   */
+  extraContent?: Record<string, unknown>;
 }
 
 export type ChatMessage =
@@ -526,6 +612,22 @@ export class LlmUnavailableError extends Error {
   }
 }
 
+/**
+ * The model client has no key, endpoint or model to use.
+ *
+ * The message names the missing variable, which is what the operator reading
+ * the log needs — and exactly what a user must not be shown. `code` is what
+ * reaches the client.
+ */
+export class LlmNotConfiguredError extends Error {
+  readonly code = "AI_NOT_CONFIGURED";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "LlmNotConfiguredError";
+  }
+}
+
 /** An upstream HTTP failure, carrying the status so callers can branch on it. */
 export class LlmHttpError extends Error {
   readonly status: number;
@@ -547,6 +649,8 @@ interface WireToolCall {
   id?: string;
   type?: string;
   function?: { name?: string; arguments?: string };
+  /** Gemini's OpenAI layer: `{ google: { thought_signature } }`. See {@link ToolCall.extraContent}. */
+  extra_content?: unknown;
 }
 
 interface WireMessage {
@@ -577,7 +681,89 @@ interface WireCompletion {
   usage?: WireUsage;
 }
 
-function toWireMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Merge `extra_content` fragments: nested objects merge, later scalars win. */
+function mergeExtraContent(
+  into: Record<string, unknown> | undefined,
+  next: unknown,
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(next)) return into;
+  if (!into) return { ...next };
+  const merged: Record<string, unknown> = { ...into };
+  for (const [key, value] of Object.entries(next)) {
+    const prev = merged[key];
+    merged[key] =
+      isPlainObject(prev) && isPlainObject(value)
+        ? mergeExtraContent(prev, value)
+        : value;
+  }
+  return merged;
+}
+
+/**
+ * Gemini, on Google's OpenAI-compatible endpoint or behind a namespaced id.
+ *
+ * Matched on the model rather than the host because the family is what
+ * validates signatures; the same ids are served by Vertex as `google/gemini-…`.
+ */
+function isGeminiModel(model: string): boolean {
+  return model.slice(model.lastIndexOf("/") + 1).startsWith("gemini-");
+}
+
+/**
+ * Google's documented stand-in for a call Gemini did not produce.
+ *
+ * A step that reaches Gemini without a signature — written by another model
+ * after a failover, say — fails the whole request with a 400. Google documents
+ * this value for exactly that case ("thought signatures" guide, as quoted in the
+ * 2026-12-26 provider research); it skips validation and costs some reasoning
+ * quality, which beats losing the turn.
+ */
+const GEMINI_SKIP_SIGNATURE = "skip_thought_signature_validator";
+
+function hasThoughtSignature(extra: Record<string, unknown> | undefined): boolean {
+  const google = extra?.google;
+  return isPlainObject(google) && typeof google.thought_signature === "string";
+}
+
+/**
+ * The `extra_content` to send with one call, for the model about to read it.
+ *
+ * - **Gemini** gets the call's own data back verbatim. Only the first call of a
+ *   step is validated, so only that one gets the stand-in when it has none.
+ * - **Anyone else** gets the call's data minus Google's part: a history that
+ *   fails over from Gemini to another provider still carries signatures, and
+ *   those mean nothing outside Gemini.
+ */
+function wireExtraContent(
+  call: ToolCall,
+  firstOfStep: boolean,
+  gemini: boolean,
+): Record<string, unknown> | undefined {
+  if (!gemini) {
+    if (!call.extraContent) return undefined;
+    const { google: _google, ...rest } = call.extraContent;
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  }
+  if (!firstOfStep || hasThoughtSignature(call.extraContent)) {
+    return call.extraContent;
+  }
+  log.warn("tool call has no thought signature; sending Google's bypass value", {
+    tool: call.name,
+  });
+  return mergeExtraContent(call.extraContent, {
+    google: { thought_signature: GEMINI_SKIP_SIGNATURE },
+  });
+}
+
+function toWireMessages(
+  messages: ChatMessage[],
+  model: string,
+): Array<Record<string, unknown>> {
+  const gemini = isGeminiModel(model);
   return messages.map((m) => {
     if (m.role === "tool") {
       return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
@@ -588,11 +774,15 @@ function toWireMessages(messages: ChatMessage[]): Array<Record<string, unknown>>
         content: m.content,
         ...(m.toolCalls?.length
           ? {
-              tool_calls: m.toolCalls.map((tc) => ({
-                id: tc.id,
-                type: "function",
-                function: { name: tc.name, arguments: tc.arguments },
-              })),
+              tool_calls: m.toolCalls.map((tc, i) => {
+                const extra = wireExtraContent(tc, i === 0, gemini);
+                return {
+                  id: tc.id,
+                  type: "function",
+                  function: { name: tc.name, arguments: tc.arguments },
+                  ...(extra ? { extra_content: extra } : {}),
+                };
+              }),
             }
           : {}),
       };
@@ -612,15 +802,37 @@ function toWireTools(tools: ToolDefinition[]): Array<Record<string, unknown>> {
   }));
 }
 
+/**
+ * An id for a tool call the provider sent without one.
+ *
+ * Unique per call rather than `call_<position>`: positional ids repeat every
+ * iteration, so a turn's history ended up with different calls under the same
+ * `tool_call_id`. Nine alphanumerics because that is the strictest format a
+ * provider is known to enforce (Mistral's), and the history can be replayed to
+ * another provider after a failover.
+ */
+/** Gemini has been seen sending `""` for a missing id; treat it as missing. */
+function nonEmpty(value: string | undefined): string | undefined {
+  return value === "" ? undefined : value;
+}
+
+function fallbackToolCallId(): string {
+  return randomUUID().replace(/-/g, "").slice(0, 9);
+}
+
 function readToolCalls(calls: WireToolCall[] | undefined): ToolCall[] {
   if (!Array.isArray(calls)) return [];
   return calls
     .filter((c) => c.function?.name)
-    .map((c, i) => ({
-      id: c.id ?? `call_${String(i)}`,
-      name: c.function?.name ?? "",
-      arguments: c.function?.arguments ?? "{}",
-    }));
+    .map((c) => {
+      const extraContent = mergeExtraContent(undefined, c.extra_content);
+      return {
+        id: nonEmpty(c.id) ?? fallbackToolCallId(),
+        name: c.function?.name ?? "",
+        arguments: c.function?.arguments ?? "{}",
+        ...(extraContent ? { extraContent } : {}),
+      };
+    });
 }
 
 function readUsage(usage: WireUsage | undefined): ChatUsage | undefined {
@@ -642,10 +854,10 @@ function buildBody(
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
-    messages: toWireMessages(req.messages),
-    temperature: req.temperature ?? 0.2,
+    messages: toWireMessages(req.messages, model),
     max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
   };
+  if (!keepsDefaultTemperature(model)) body.temperature = req.temperature ?? 0.2;
 
   const templateKwargs = chatTemplateKwargsFor(
     model,
@@ -857,6 +1069,13 @@ async function handleFailure(
   req: ChatRequest,
   skipLanes: Set<Candidate["lane"]>,
 ): Promise<"retry" | "advance"> {
+  // The caller hung up. Checked on the caller's own signal rather than by the
+  // error's name: Next aborts a request whose client went away with a
+  // `ResponseAborted`, not an `AbortError`, and read by name that looked like a
+  // failing model — the chain moved on, logged "every LLM candidate failed"
+  // and raised `LlmUnavailableError` for a turn nobody was waiting for.
+  if (req.signal?.aborted) throw abortReason(req.signal);
+
   const verdict = verdictFor(err, attempt);
   if (verdict.action === "throw") throw err;
 
@@ -913,10 +1132,19 @@ function backoffMs(attempt: number): number {
   return Math.round(Math.random() * ceiling);
 }
 
+/** What an aborted signal was aborted with, as an error to throw. */
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error("The operation was aborted", { cause: reason });
+  err.name = "AbortError";
+  return err;
+}
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error("Aborted"));
+      reject(abortReason(signal));
       return;
     }
     const timer = setTimeout(() => {
@@ -925,7 +1153,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     function onAbort() {
       clearTimeout(timer);
-      reject(new Error("Aborted"));
+      if (signal) reject(abortReason(signal));
     }
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -995,18 +1223,18 @@ function assertConfigured(): void {
     ? `LLM_API_KEY_${provider.toUpperCase()} (or LLM_API_KEY)`
     : "LLM_API_KEY";
   if (!apiKey) {
-    log.error(`${keyVar} is not set — every AI feature will fail`);
-    throw new Error(
-      `${keyVar} is not set. Add your provider key to .env (see .env.example).`,
+    log.error(`${keyVar} is not set, or still holds the example value — every AI feature will fail`);
+    throw new LlmNotConfiguredError(
+      `${keyVar} is not set, or still holds the example value. Add your provider key to .env (see .env.example).`,
     );
   }
   if (!baseUrl) {
-    throw new Error(
+    throw new LlmNotConfiguredError(
       "LLM_BASE_URL is not set, and no LLM_PROVIDER preset supplied one. Add either to .env (see .env.example).",
     );
   }
   if (models.length === 0) {
-    throw new Error(
+    throw new LlmNotConfiguredError(
       "LLM_MODEL is not set, and no LLM_PROVIDER preset supplied one. Add either to .env (see .env.example).",
     );
   }
@@ -1043,6 +1271,29 @@ function postCompletion(
   });
 }
 
+/**
+ * Charge the call to the agent run it is part of (ADR-0011), and bound it by
+ * the run's deadline even when the caller passed no signal of its own — a
+ * sub-agent deep in a turn is the usual case.
+ */
+function withinRun(req: ChatRequest): ChatRequest {
+  chargeModelCall();
+  const runSignal = currentRunSignal();
+  if (!runSignal || runSignal === req.signal) return req;
+  return { ...req, signal: anySignal([req.signal, runSignal]) };
+}
+
+/** Report a finished call to the turn's usage meter, if one is running. */
+function meter(model: string, usage: ChatUsage | undefined, purpose: string | undefined): void {
+  recordModelCall({
+    model,
+    promptTokens: usage?.promptTokens ?? 0,
+    completionTokens: usage?.completionTokens ?? 0,
+    cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
+    purpose: purpose ?? "unspecified",
+  });
+}
+
 /** Read a plain JSON completion: a gateway that ignored `stream: true`. */
 async function readJsonCompletion(
   res: Response,
@@ -1068,6 +1319,7 @@ async function readJsonCompletion(
     completionTokens: usage?.completionTokens,
     cachedPromptTokens: usage?.cachedPromptTokens,
   });
+  meter(data.model ?? model, usage, purpose);
 
   return {
     content: choice.message.content ?? "",
@@ -1142,8 +1394,9 @@ async function singleCompletion(
  *
  * Pinning `req.model` skips the chain and uses only that model.
  */
-export async function chatCompletion(req: ChatRequest): Promise<ChatResponse> {
+export async function chatCompletion(request: ChatRequest): Promise<ChatResponse> {
   assertConfigured();
+  const req = withinRun(request);
 
   const skipLanes = new Set<Candidate["lane"]>();
   let lastError: unknown;
@@ -1221,18 +1474,49 @@ export type StreamEvent =
 class ToolCallAccumulator {
   private readonly byIndex = new Map<
     number,
-    { id: string; name: string; args: string }
+    { id: string; name: string; args: string; extra?: Record<string, unknown> }
   >();
+  /** The slot the last delta without an `index` went to. */
+  private lastSlot: number | undefined;
+
+  /**
+   * Which slot a delta belongs to.
+   *
+   * OpenAI numbers every delta with `index`. Gemini's compatible endpoint does
+   * not: it sends each call whole, in a frame of its own, with no index — and
+   * reading the missing index as the position in the frame put every call in
+   * slot 0, keeping the last call's name with every call's arguments glued
+   * together. Without an index, a delta starts a new call when it brings a
+   * different id, or a name while the current call already has one (a name
+   * only ever opens a call; two calls of the same tool look exactly like
+   * that). Anything else continues the current call.
+   */
+  private slotFor(delta: WireToolCall & { index?: number }): number {
+    if (typeof delta.index === "number") return delta.index;
+
+    const current = this.lastSlot === undefined ? undefined : this.byIndex.get(this.lastSlot);
+    const sameId = Boolean(delta.id) && delta.id === current?.id;
+    const startsNewCall =
+      !current ||
+      (Boolean(delta.id) && Boolean(current.id) && !sameId) ||
+      (Boolean(delta.function?.name) && Boolean(current.name) && !sameId);
+    if (!startsNewCall && this.lastSlot !== undefined) return this.lastSlot;
+
+    const slot = this.byIndex.size === 0 ? 0 : Math.max(...this.byIndex.keys()) + 1;
+    this.lastSlot = slot;
+    return slot;
+  }
 
   push(deltas: Array<WireToolCall & { index?: number }> | undefined): void {
     if (!Array.isArray(deltas)) return;
-    for (const [i, delta] of deltas.entries()) {
-      const index = delta.index ?? i;
+    for (const delta of deltas) {
+      const index = this.slotFor(delta);
       const existing = this.byIndex.get(index) ?? { id: "", name: "", args: "" };
       this.byIndex.set(index, {
-        id: delta.id ?? existing.id,
-        name: delta.function?.name ?? existing.name,
+        id: nonEmpty(delta.id) ?? existing.id,
+        name: nonEmpty(delta.function?.name) ?? existing.name,
         args: existing.args + (delta.function?.arguments ?? ""),
+        extra: mergeExtraContent(existing.extra, delta.extra_content),
       });
     }
   }
@@ -1241,10 +1525,11 @@ class ToolCallAccumulator {
     return [...this.byIndex.entries()]
       .sort(([a], [b]) => a - b)
       .filter(([, v]) => v.name)
-      .map(([index, v]) => ({
-        id: v.id || `call_${String(index)}`,
+      .map(([, v]) => ({
+        id: v.id || fallbackToolCallId(),
         name: v.name,
         arguments: v.args || "{}",
+        ...(v.extra ? { extraContent: v.extra } : {}),
       }));
   }
 }
@@ -1257,9 +1542,10 @@ class ToolCallAccumulator {
  * without showing the user the answer twice.
  */
 export async function* streamCompletion(
-  req: ChatRequest,
+  request: ChatRequest,
 ): AsyncGenerator<StreamEvent, void, undefined> {
   assertConfigured();
+  const req = withinRun(request);
 
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const skipLanes = new Set<Candidate["lane"]>();
@@ -1290,7 +1576,23 @@ export async function* streamCompletion(
       // restarting and double-rendering.
       markHealthy(candidate);
       try {
-        yield* readStream(res.body, candidate.model, startedAt, req.purpose);
+        for await (const event of readStream(res.body, candidate.model, startedAt, req.purpose)) {
+          // The rule of the whole-response path, which this path skipped: an
+          // answer cut at the output cap is a failure, never something to send
+          // to the repair prompt — the fast model would invent the missing end.
+          // A tool-calling turn that stops at the cap still yields usable calls.
+          if (
+            event.type === "done" &&
+            event.finishReason === "length" &&
+            event.toolCalls.length === 0
+          ) {
+            throw new TruncatedResponseError(
+              event.content,
+              req.maxTokens ?? DEFAULT_MAX_TOKENS,
+            );
+          }
+          yield event;
+        }
         return;
       } finally {
         dispose();
@@ -1451,6 +1753,7 @@ async function* readStream(
     completionTokens: usage?.completionTokens,
     cachedPromptTokens: usage?.cachedPromptTokens,
   });
+  meter(servedModel, usage, purpose);
 
   yield {
     type: "done",

@@ -21,6 +21,7 @@ const {
   LlmHttpError,
   LlmUnavailableError,
   isLlmConfigured,
+  reasoningEffortSupported,
   resetLlmHealth,
 } = await import("~/server/llm/core/modelClient");
 /** The mocked env object itself, so a case can switch the backup lane on. */
@@ -99,6 +100,36 @@ afterEach(() => {
 describe("modelClient — configuration", () => {
   it("reports configured when base url, key and model are all present", () => {
     expect(isLlmConfigured()).toBe(true);
+  });
+
+  /**
+   * Asked at the top of the chat route: a throw there was a bare 500 instead
+   * of "the assistant is not set up".
+   */
+  it("reports an unknown provider as not configured rather than throwing", async () => {
+    const { env } = await import("~/env");
+    const settings = env as unknown as Record<string, unknown>;
+    settings.LLM_PROVIDER = "openai";
+    try {
+      expect(isLlmConfigured()).toBe(false);
+    } finally {
+      delete settings.LLM_PROVIDER;
+    }
+  });
+
+  it("does not count the example key from .env.example", async () => {
+    const { env } = await import("~/env");
+    const settings = env as unknown as Record<string, unknown>;
+    settings.LLM_API_KEY = "sk-your-key-here";
+    try {
+      expect(isLlmConfigured()).toBe(false);
+      await expect(chatCompletion({ messages: USER })).rejects.toMatchObject({
+        code: "AI_NOT_CONFIGURED",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      settings.LLM_API_KEY = "sk-test";
+    }
   });
 });
 
@@ -292,6 +323,67 @@ describe("modelClient — responses", () => {
     });
   });
 
+  /**
+   * Gemini, the default provider, was in neither table: nothing was sent, and
+   * the composer's effort menu did nothing. Each model has its own ladder.
+   */
+  it.each([
+    // [model, tier, user's pick, what goes on the wire]
+    ["gemini-3.5-flash-lite", "strong", undefined, "low"],
+    ["gemini-3.5-flash-lite", "fast", undefined, "minimal"],
+    ["gemini-3.5-flash-lite", "strong", "medium", "medium"],
+    ["gemini-3.5-flash-lite", "strong", "max", "high"],
+    ["gemini-3.8-flash", "strong", undefined, "medium"],
+    ["gemini-3.8-flash", "fast", undefined, "low"],
+    ["gemini-3.8-flash", "strong", "max", "high"],
+    // Every other Gemini 3: only low and high, and medium resolves down.
+    ["gemini-3.1-flash-lite", "fast", undefined, "low"],
+    ["gemini-3.1-flash-lite", "strong", undefined, "high"],
+    ["gemini-3.1-flash-lite", "strong", "medium", "low"],
+  ] as const)(
+    "sends %s on the %s tier, picked %s, reasoning_effort %s",
+    async (model, tier, picked, expected) => {
+      fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+      const call = () => chatCompletion({ messages: USER, model, tier });
+      await (picked ? withUserReasoningEffort(picked, call) : call());
+
+      expect(requestBody(0).reasoning_effort).toBe(expected);
+    },
+  );
+
+  /**
+   * Google: keep every Gemini 3 model at its default temperature, 1.0 —
+   * below it, looping or degraded performance. The client sent 0.2, and 0 for
+   * JSON repair.
+   */
+  it("leaves Gemini 3 at its own temperature and sets it for the rest", async () => {
+    // A fresh body per call: one Response can be read only once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: USER, model: "gemini-3.5-flash-lite", temperature: 0 });
+    await chatCompletion({ messages: USER, model: "models/gemini-3.1-flash-lite" });
+    await chatCompletion({ messages: USER, model: "gemini-2.5-flash", temperature: 0 });
+    await chatCompletion({ messages: USER, model: "primary-model" });
+
+    expect(requestBody(0)).not.toHaveProperty("temperature");
+    expect(requestBody(1)).not.toHaveProperty("temperature");
+    expect(requestBody(2).temperature).toBe(0);
+    expect(requestBody(3).temperature).toBe(0.2);
+  });
+
+  it("says whether the primary model has an effort dial", () => {
+    // The mocked primary is a plain model.
+    expect(reasoningEffortSupported()).toBe(false);
+
+    env.LLM_MODEL = "gemini-3.5-flash-lite";
+    try {
+      expect(reasoningEffortSupported()).toBe(true);
+    } finally {
+      env.LLM_MODEL = "primary-model";
+    }
+  });
+
   it("sends no reasoning_effort for a model without that dial", async () => {
     fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
 
@@ -339,6 +431,424 @@ describe("modelClient — responses", () => {
       tool_call_id: "call_1",
       content: "[]",
     });
+  });
+});
+
+/**
+ * Gemini 3 and 4 attach a `thought_signature` to the first tool call of each step
+ * and refuse the next request of the turn with a 400 when it does not come back.
+ * The shapes are the reconstructed fixtures in `fixtures/geminiOpenAiCompat.ts`.
+ */
+describe("modelClient — Gemini thought signatures", () => {
+  const SIGNED = { google: { thought_signature: "SIG-A" } };
+
+  it("keeps extra_content from a streamed tool call", async () => {
+    const { geminiToolCallFrames } = await import("./fixtures/geminiOpenAiCompat");
+    fetchMock.mockResolvedValue(
+      sseResponse(
+        geminiToolCallFrames([
+          { id: "fc-a", name: "listProjects", args: {}, signature: "SIG-A" },
+        ]),
+      ),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls).toEqual([
+      { id: "fc-a", name: "listProjects", arguments: "{}", extraContent: SIGNED },
+    ]);
+  });
+
+  it("keeps extra_content from a non-streamed tool call", async () => {
+    fetchMock.mockResolvedValue(
+      completion(
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "fc-a",
+              type: "function",
+              function: { name: "listProjects", arguments: "{}" },
+              extra_content: SIGNED,
+            },
+          ],
+        },
+        { finishReason: "tool_calls" },
+      ),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+    expect(res.toolCalls[0]?.extraContent).toEqual(SIGNED);
+  });
+
+  it("sends extra_content back on the call it came with", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({
+      model: "gemini-3.5-flash-lite",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            { id: "fc-a", name: "listProjects", arguments: "{}", extraContent: SIGNED },
+            { id: "fc-b", name: "listTasks", arguments: '{"projectId":7}' },
+          ],
+        },
+        { role: "tool", toolCallId: "fc-a", content: "[]" },
+        { role: "tool", toolCallId: "fc-b", content: "[]" },
+      ],
+    });
+
+    const body = requestBody(0) as { messages: Array<{ tool_calls?: unknown[] }> };
+    expect(body.messages[1]?.tool_calls).toEqual([
+      {
+        id: "fc-a",
+        type: "function",
+        function: { name: "listProjects", arguments: "{}" },
+        extra_content: SIGNED,
+      },
+      // Gemini signs only the first call of a parallel step; the second goes
+      // back exactly as it came, without one.
+      {
+        id: "fc-b",
+        type: "function",
+        function: { name: "listTasks", arguments: '{"projectId":7}' },
+      },
+    ]);
+  });
+
+  it("gives Gemini the documented stand-in for a step it did not sign", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await chatCompletion({
+      model: "gemini-3.5-flash-lite",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            { id: "c1", name: "listProjects", arguments: "{}" },
+            { id: "c2", name: "listTasks", arguments: "{}" },
+          ],
+        },
+        { role: "tool", toolCallId: "c1", content: "[]" },
+        { role: "tool", toolCallId: "c2", content: "[]" },
+      ],
+    });
+    warn.mockRestore();
+
+    const body = requestBody(0) as {
+      messages: Array<{ tool_calls?: Array<{ extra_content?: unknown }> }>;
+    };
+    const calls = body.messages[1]?.tool_calls ?? [];
+    // A step written by another model (a failover mid-loop) has no signature,
+    // and without one the whole request is a 400.
+    expect(calls[0]?.extra_content).toEqual({
+      google: { thought_signature: "skip_thought_signature_validator" },
+    });
+    expect(calls[1]).not.toHaveProperty("extra_content");
+  });
+
+  it("does not send Google's signature to another provider", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({
+      model: "openai/gpt-oss-120b",
+      messages: [
+        { role: "user", content: "q" },
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            {
+              id: "fc-a",
+              name: "listProjects",
+              arguments: "{}",
+              extraContent: { ...SIGNED, other: { kept: true } },
+            },
+          ],
+        },
+        { role: "tool", toolCallId: "fc-a", content: "[]" },
+      ],
+    });
+
+    const body = requestBody(0) as {
+      messages: Array<{ tool_calls?: Array<{ extra_content?: unknown }> }>;
+    };
+    expect(body.messages[1]?.tool_calls?.[0]?.extra_content).toEqual({
+      other: { kept: true },
+    });
+  });
+});
+
+/**
+ * ADR-0011: an interactive run makes at most 16 model calls in at most 150 s,
+ * checked before each call. The only bounds used to be per call, so a turn
+ * had no upper limit at all.
+ */
+describe("modelClient — the run budget", () => {
+  it("refuses the call past the ceiling without sending it", async () => {
+    const { RunBudget, RunBudgetExceededError } = await import("~/server/llm/core/runBudget");
+    // A fresh body each time: one Response can only be read once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+    const budget = new RunBudget({ maxModelCalls: 2, maxDurationMs: 60_000 });
+
+    const third = budget.run(async () => {
+      await chatCompletion({ messages: USER });
+      await chatCompletion({ messages: USER });
+      return chatCompletion({ messages: USER });
+    });
+
+    await expect(third).rejects.toBeInstanceOf(RunBudgetExceededError);
+    await expect(third).rejects.toMatchObject({ code: "AI_BUDGET_EXCEEDED", ceiling: "calls" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a call at the run's deadline, even one given no signal", async () => {
+    vi.useFakeTimers();
+    const { RunBudget } = await import("~/server/llm/core/runBudget");
+    // A provider that accepted the request and never answers.
+    fetchMock.mockImplementation(
+      // The untyped `vi.fn()` expects a void return; fetch's is a Promise.
+      // eslint-disable-next-line @typescript-eslint/no-misused-promises
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error));
+        }),
+    );
+    const budget = new RunBudget({ maxModelCalls: 16, maxDurationMs: 5_000 });
+
+    const pending = budget.run(() => chatCompletion({ messages: USER }));
+    const outcome = expect(pending).rejects.toMatchObject({
+      code: "AI_BUDGET_EXCEEDED",
+      ceiling: "time",
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+
+    // Not a slow model to fail over from: nobody gets a second try.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(budget.timedOut).toBe(true);
+  });
+
+  it("charges nothing outside a run", async () => {
+    // A fresh body each time: one Response can only be read once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+    for (let i = 0; i < 20; i++) await chatCompletion({ messages: USER });
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+  });
+});
+
+/**
+ * The assistant row has columns for the model and the tokens, and nothing
+ * filled them: each call's usage stopped here. Every finished call now reports
+ * to the turn's meter, with the model the provider says served it.
+ */
+describe("modelClient — the turn's usage meter", () => {
+  it("records every call of a turn with the model that served it", async () => {
+    const { withUsageMeter } = await import("~/server/llm/core/usageMeter");
+    fetchMock
+      .mockResolvedValueOnce(
+        completion(
+          { role: "assistant", content: "first" },
+          {
+            model: "served-by-backup",
+            usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          `data: ${JSON.stringify({ model: "primary-model-002", choices: [{ delta: { content: "second" } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 5, total_tokens: 55, prompt_cache_hit_tokens: 40 } })}\n\n`,
+          "data: [DONE]\n\n",
+        ]),
+      );
+
+    const { usage } = await withUsageMeter(async () => {
+      await chatCompletion({ messages: USER, purpose: "a1#1" });
+      await chatCompletion({ messages: USER, purpose: "a1#2" });
+    });
+
+    expect(usage).toMatchObject({
+      model: "served-by-backup",
+      promptTokens: 150,
+      completionTokens: 25,
+      cachedPromptTokens: 40,
+    });
+    expect(usage.calls.map((c) => [c.model, c.purpose])).toEqual([
+      ["served-by-backup", "a1#1"],
+      ["primary-model-002", "a1#2"],
+    ]);
+  });
+
+  it("records nothing outside a meter", async () => {
+    const { withUsageMeter } = await import("~/server/llm/core/usageMeter");
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: USER });
+    const { usage } = await withUsageMeter(async () => undefined);
+
+    expect(usage.calls).toEqual([]);
+    expect(usage.model).toBeNull();
+  });
+});
+
+/**
+ * Next aborts `request.signal` with a `ResponseAborted` when the client goes
+ * away — not an `AbortError`. Classified by name, a closed tab looked like a
+ * failing model: the chain moved on to the fallback, logged "every LLM
+ * candidate failed" and raised `LlmUnavailableError`.
+ */
+describe("modelClient — the caller hanging up", () => {
+  function responseAborted() {
+    const err = new Error("This operation was aborted");
+    err.name = "ResponseAborted";
+    return err;
+  }
+
+  /** A typed stand-in for fetch: the shared `vi.fn()` expects a void return. */
+  function stubFetch(impl: (url: string, init: RequestInit) => Promise<Response>) {
+    fetchMock = vi.fn(impl);
+    vi.stubGlobal("fetch", fetchMock);
+  }
+
+  it("stops at once on the caller's abort, whatever the error is called", async () => {
+    const controller = new AbortController();
+    stubFetch((_url, init) => {
+      controller.abort(responseAborted());
+      return Promise.reject(init.signal!.reason as Error);
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const outcome = chatCompletion({ messages: USER, signal: controller.signal });
+
+    await expect(outcome).rejects.toMatchObject({ name: "ResponseAborted" });
+    await expect(outcome).rejects.not.toBeInstanceOf(LlmUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it("stops a streamed call the same way", async () => {
+    const controller = new AbortController();
+    stubFetch((_url, init) => {
+      controller.abort(responseAborted());
+      return Promise.reject(init.signal!.reason as Error);
+    });
+
+    const drain = async () => {
+      for await (const _ of streamCompletion({ messages: USER, signal: controller.signal })) {
+        // nothing arrives
+      }
+    };
+
+    await expect(drain()).rejects.toMatchObject({ name: "ResponseAborted" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not try the next model when the caller hangs up during a backoff", async () => {
+    const controller = new AbortController();
+    stubFetch(() => {
+      setTimeout(() => controller.abort(responseAborted()), 5);
+      return Promise.resolve(errorResponse(503, { "Retry-After": "1" }));
+    });
+
+    await expect(
+      chatCompletion({ messages: USER, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "ResponseAborted" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * OpenAI numbers every streamed tool-call delta with `index`; Gemini's
+ * compatible endpoint sends each call whole in its own frame without one. Read
+ * as "position in the frame", every call landed in slot 0: the last name with
+ * every call's arguments glued together.
+ */
+describe("modelClient — streamed tool calls without an index", () => {
+  const frame = (call: Record<string, unknown>) =>
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] })}\n\n`;
+  const finish = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\n`;
+
+  it("keeps calls in separate frames apart", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ id: "fc-a", type: "function", function: { name: "listProjects", arguments: '{"limit":5}' } }),
+        frame({ id: "fc-b", type: "function", function: { name: "listTasks", arguments: '{"projectId":7}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls).toEqual([
+      { id: "fc-a", name: "listProjects", arguments: '{"limit":5}' },
+      { id: "fc-b", name: "listTasks", arguments: '{"projectId":7}' },
+    ]);
+  });
+
+  it("keeps two calls of the same tool apart even without ids", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ id: "", type: "function", function: { name: "listTasks", arguments: '{"projectId":7}' } }),
+        frame({ id: "", type: "function", function: { name: "listTasks", arguments: '{"projectId":8}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+
+    expect(res.toolCalls.map((c) => c.arguments)).toEqual([
+      '{"projectId":7}',
+      '{"projectId":8}',
+    ]);
+  });
+
+  it("still joins argument fragments of one indexed call", async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        frame({ index: 0, id: "c1", type: "function", function: { name: "listTasks", arguments: '{"proj' } }),
+        frame({ index: 0, function: { arguments: 'ectId":7}' } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]),
+    );
+
+    const res = await chatCompletion({ messages: USER });
+    expect(res.toolCalls).toEqual([
+      { id: "c1", name: "listTasks", arguments: '{"projectId":7}' },
+    ]);
+  });
+
+  /**
+   * `call_0`, `call_1` repeated every iteration, so one turn's history held
+   * different calls under the same `tool_call_id`. Nine alphanumerics is the
+   * strictest format a provider is known to enforce (Mistral's).
+   */
+  it("gives a call without an id one that is unique and portable", async () => {
+    const reply = () =>
+      sseResponse([
+        frame({ type: "function", function: { name: "listProjects", arguments: "{}" } }),
+        finish,
+        "data: [DONE]\n\n",
+      ]);
+    fetchMock.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+
+    const first = (await chatCompletion({ messages: USER })).toolCalls[0]!.id;
+    const second = (await chatCompletion({ messages: USER })).toolCalls[0]!.id;
+
+    expect(first).toMatch(/^[a-zA-Z0-9]{9}$/);
+    expect(second).toMatch(/^[a-zA-Z0-9]{9}$/);
+    expect(first).not.toBe(second);
   });
 });
 

@@ -97,6 +97,11 @@ type ChatMsg =
       role: "agent";
       text: string;
       createdAt: Date;
+      /**
+       * The answer is still arriving (`answer_delta`). The turn's `result`
+       * replaces it with the validated message, as it replaces the dots.
+       */
+      streaming?: boolean;
       msgId?: string; // unique ID for tracking edits
       /**
        * Which specialist produced this answer, when A1 handed off.
@@ -352,7 +357,39 @@ function clampText(s: string, max = 20_000): string {
   return s.slice(0, max);
 }
 
-/** Replace the LAST thinking/sub-agent sentinel in messages with a real message. */
+/**
+ * The `chat` message for an AI failure code.
+ *
+ * The bubble used to show the server's English `err.message` — a provider's
+ * response body, the name of a missing environment variable — inside
+ * "Something went wrong: …". Codes are what the server and the stream hook
+ * now send; an unknown or missing one gets the generic line, never raw text.
+ */
+const AI_ERROR_KEYS: Record<string, string> = {
+  AI_UNAVAILABLE: "aiUnavailable",
+  AI_NOT_CONFIGURED: "errors.notConfigured",
+  AI_BAD_REQUEST: "errors.badRequest",
+  AI_TRUNCATED: "errors.truncated",
+  AI_BUDGET_EXCEEDED: "errors.budgetExceeded",
+  MESSAGE_TOO_LONG: "errors.messageTooLong",
+  SESSION_EXPIRED: "errors.sessionExpired",
+  CONNECTION_CLOSED: "errors.connectionClosed",
+  NETWORK: "errors.network",
+};
+
+function aiErrorKey(code: string | undefined): string {
+  return (code ? AI_ERROR_KEYS[code] : undefined) ?? "errors.generic";
+}
+
+/** A reply still being written: the dots, the sub-agent bar, or streamed text. */
+function isPendingReply(m: ChatMsg | undefined): boolean {
+  return (
+    m?.role === "agent" &&
+    (m.text === THINKING_SENTINEL || m.text === SUBAGENT_SENTINEL || m.streaming === true)
+  );
+}
+
+/** Replace the LAST pending reply (dots, sub-agent bar, streamed text) with a real message. */
 function replaceThinking(
   prev: ChatMsg[],
   msg: Omit<ChatMsg & { role: "agent" }, "role">,
@@ -360,15 +397,34 @@ function replaceThinking(
   const next = [...prev];
   for (let i = next.length - 1; i >= 0; i--) {
     const m = next[i];
-    if (
-      m?.role === "agent" &&
-      (m.text === THINKING_SENTINEL || m.text === SUBAGENT_SENTINEL)
-    ) {
+    if (isPendingReply(m)) {
       next[i] = { role: "agent", ...msg };
       return next;
     }
   }
   return [...next, { role: "agent", ...msg }];
+}
+
+/**
+ * Grow the answer as `answer_delta` frames arrive.
+ *
+ * The deltas are A1's own text, so they replace the dots and extend what has
+ * streamed so far — but never the sub-agent bar: once a specialist has taken
+ * over, the next thing worth showing is its result.
+ */
+function appendAnswerDelta(prev: ChatMsg[], text: string): ChatMsg[] {
+  const last = prev[prev.length - 1];
+  if (last?.role !== "agent") return prev;
+  if (last.streaming) {
+    return [...prev.slice(0, -1), { ...last, text: last.text + text }];
+  }
+  if (last.text === THINKING_SENTINEL) {
+    return [
+      ...prev.slice(0, -1),
+      { role: "agent", text, createdAt: last.createdAt, streaming: true },
+    ];
+  }
+  return prev;
 }
 
 /* ------------------------------------------------------------------ */
@@ -890,6 +946,19 @@ export function ProjectIntelligenceChat(props: {
   });
 
   /**
+   * Whether the server can run the AI at all.
+   *
+   * Without a key the chat used to look ready and answer the first message
+   * with "temporarily unavailable" — an outage that would never end. Only a
+   * definite "no" changes anything: while this loads, or if it fails, the
+   * chat works as before, and the route refuses with AI_NOT_CONFIGURED.
+   */
+  const aiStatusQuery = api.integration.aiStatus.useQuery(undefined, {
+    staleTime: 5 * 60_000,
+  });
+  const aiNotConfigured = aiStatusQuery.data?.llmConfigured === false;
+
+  /**
    * The agent roster, for the byline.
    *
    * Static content both designed surfaces have already fetched — the page for
@@ -1029,7 +1098,15 @@ export function ProjectIntelligenceChat(props: {
           ...(payload.a1.clarify?.options ?? []).map((o) => asBullet(o)),
           ...(payload.a1.answer?.details ?? []).map((d) => asBullet(d)),
           // E-2: a turn can now fail more than one handoff, so this is a list.
-          ...(payload.handoffErrors ?? []),
+          // Translated from codes: the raw messages were Zod dumps and
+          // provider bodies.
+          ...(payload.handoffErrors ?? []).map((entry) => {
+            const failure = typeof entry === "string" ? { code: "AI_FAILED" } : entry;
+            const reason = t(aiErrorKey(failure.code));
+            return failure.agent
+              ? t("errors.handoffFailed", { agent: agentLabels.name(failure.agent), reason })
+              : t("errors.handoffFailedUnnamed", { reason });
+          }),
         ]
           .filter(Boolean)
           .join("\n");
@@ -1467,6 +1544,11 @@ export function ProjectIntelligenceChat(props: {
       props.onToolsUsed?.(toolsThisTurn.current);
       pushTrail({ kind: "tool", label: humanizeToolName(name), code: name });
     },
+    // G-1: the answer as it is written. `result` still replaces it with the
+    // validated message; these only stop the wait from being silent.
+    onAnswerDelta: (text) => {
+      setMessages((prev) => appendAnswerDelta(prev, text));
+    },
     onSubAgent: (agent) => {
       setProgressLabel(t("subAgentWorking", { agent: agentLabels.name(agent) }));
       pushTrail({ kind: "handoff", label: tc("trailHandoff"), code: agent });
@@ -1536,7 +1618,9 @@ export function ProjectIntelligenceChat(props: {
     },
     onError: (message, isRateLimit, code) => {
       setProgressLabel(null);
-      pushTrail({ kind: "error", label: tc("trailFailed"), detail: message });
+      if (code === "AI_NOT_CONFIGURED") void aiStatusQuery.refetch();
+      const shown = isRateLimit ? t("dailyLimitReached") : t(aiErrorKey(code));
+      pushTrail({ kind: "error", label: tc("trailFailed"), detail: shown });
       props.onBusyChange?.(false);
       if (isRateLimit) {
         setRateLimitPopup({ show: true, message });
@@ -1549,15 +1633,7 @@ export function ProjectIntelligenceChat(props: {
         );
         return;
       }
-      setMessages((prev) =>
-        replaceThinking(prev, {
-          text:
-            code === "AI_UNAVAILABLE"
-              ? t("aiUnavailable")
-              : t("somethingWentWrong", { error: message }),
-          createdAt: new Date(),
-        }),
-      );
+      setMessages((prev) => replaceThinking(prev, { text: shown, createdAt: new Date() }));
     },
   });
 
@@ -1817,7 +1893,7 @@ export function ProjectIntelligenceChat(props: {
   const handleSend = useCallback(
     (text: string) => {
       const msg = text.trim();
-      if (!msg) return;
+      if (!msg || aiNotConfigured) return;
 
       // See `hydratedRef`: from here on the screen is this thread.
       hydratedRef.current = true;
@@ -1858,7 +1934,7 @@ export function ProjectIntelligenceChat(props: {
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, pinnedAgentId, effort, props.pageContext, pushTrail, sendTurn, tc],
+    [projectId, pinnedAgentId, effort, props.pageContext, pushTrail, sendTurn, tc, aiNotConfigured],
   );
 
   /**
@@ -1875,10 +1951,7 @@ export function ProjectIntelligenceChat(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.prefill]);
 
-  const isThinking =
-    messages.length > 0 &&
-    (messages[messages.length - 1]?.text === THINKING_SENTINEL ||
-     messages[messages.length - 1]?.text === SUBAGENT_SENTINEL);
+  const isThinking = messages.length > 0 && isPendingReply(messages[messages.length - 1]);
 
   /* fire callback when AI finishes responding (thinking → done) */
   const wasThinkingRef = useRef(false);
@@ -1917,12 +1990,12 @@ export function ProjectIntelligenceChat(props: {
                 <Sparkles size={28} style={{ color: "rgb(var(--accent-primary))" }} />
               </div>
               <h3 className="font-display text-[19px] leading-tight font-normal text-fg-primary">
-                You&apos;ve reached your limit for messages to KAIROS
+                {t("limitPopup.title")}
               </h3>
               <p className="text-sm text-fg-secondary leading-relaxed">
-                You can send up to {rateLimitQuery.data?.limit ?? 50} AI messages per day.
+                {t("limitPopup.body", { limit: rateLimitQuery.data?.limit ?? 50 })}
                 {rateLimitQuery.data?.resetsAt && (
-                  <> Your limit resets at{" "}
+                  <> {t("limitPopup.resetsAt")}{" "}
                     <span className="font-semibold text-fg-primary">
                       {new Date(rateLimitQuery.data.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </span>.
@@ -1935,7 +2008,7 @@ export function ProjectIntelligenceChat(props: {
                 className="mt-2 px-6 py-2.5 rounded-md text-sm font-semibold text-tui-on-accent transition-all hover:opacity-90 active:scale-95"
                 style={{ backgroundColor: "rgb(var(--accent-primary))" }}
               >
-                Got it
+                {t("limitPopup.dismiss")}
               </button>
             </div>
           </div>
@@ -2146,6 +2219,7 @@ export function ProjectIntelligenceChat(props: {
                   <button
                     key={q}
                     type="button"
+                    disabled={aiNotConfigured}
                     onClick={() => handleSend(q)}
                     className={`flex items-center justify-between gap-2.5 border-b border-border-medium/50 px-0.5 py-3 text-left text-[13px] text-fg-secondary transition-colors hover:text-fg-primary ${
                       qi === 0 ? "border-t" : ""
@@ -2187,6 +2261,7 @@ export function ProjectIntelligenceChat(props: {
                   <button
                     key={q}
                     type="button"
+                    disabled={aiNotConfigured}
                     onClick={() => handleSend(q)}
                     className="text-[11px] px-3 py-1.5 rounded-sm border transition-all hover:scale-[1.03]"
                     style={{
@@ -3588,6 +3663,16 @@ export function ProjectIntelligenceChat(props: {
           handleSend(draft);
         }}
       >
+        {aiNotConfigured && (
+          // Not an error bubble: nothing failed, and retrying will not help.
+          <div
+            role="status"
+            className="mx-3 mt-3 rounded-md border border-border-medium bg-bg-secondary px-3 py-2 text-[12.5px] leading-relaxed"
+          >
+            <p className="font-medium text-fg-primary">{t("errors.notConfigured")}</p>
+            <p className="mt-0.5 text-fg-tertiary">{t("errors.notConfiguredHint")}</p>
+          </div>
+        )}
         {isPanel ? (
           /*
            * The console composer.
@@ -3627,6 +3712,7 @@ export function ProjectIntelligenceChat(props: {
                   }
                 }}
                 placeholder={t("placeholder")}
+                disabled={aiNotConfigured}
                 className="kairos-field-bare max-h-40 min-h-[24px] w-full resize-none bg-transparent text-[14.5px] leading-relaxed text-fg-primary placeholder:text-fg-tertiary focus:outline-none"
               />
 
@@ -3657,7 +3743,7 @@ export function ProjectIntelligenceChat(props: {
                               : "rgb(var(--bg-tertiary))",
                         }
                   }
-                  disabled={isThinking || !draft.trim()}
+                  disabled={isThinking || !draft.trim() || aiNotConfigured}
                 >
                   <ArrowUp size={15} />
                 </button>
@@ -3681,6 +3767,7 @@ export function ProjectIntelligenceChat(props: {
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={t("placeholder")}
+              disabled={aiNotConfigured}
               className="kairos-field-bare min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-fg-primary placeholder:text-fg-tertiary focus:outline-none focus-visible:outline-none"
             />
             <button
@@ -3692,7 +3779,7 @@ export function ProjectIntelligenceChat(props: {
                     ? "rgb(var(--accent-primary))"
                     : "rgb(var(--bg-tertiary))",
               }}
-              disabled={isThinking || !draft.trim()}
+              disabled={isThinking || !draft.trim() || aiNotConfigured}
             >
               {t("send")}
             </button>

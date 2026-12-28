@@ -33,6 +33,15 @@ import {
   isSupportedDocumentType,
 } from "~/server/llm/documents/ingest";
 import {
+  deletableUploadKey,
+  parseUploadThingUrl,
+  verifiedStorageKey,
+} from "~/server/llm/documents/storage";
+import { verifyUploadReceipt } from "~/server/llm/documents/uploadReceipt";
+import { isEmbeddingConfigured } from "~/server/llm/core/embeddings";
+import { isLlmConfigured, reasoningEffortSupported } from "~/server/llm/core/modelClient";
+import { createLogger } from "~/server/logger";
+import {
   listApiKeys,
   mintApiKey,
   revokeApiKey,
@@ -41,6 +50,8 @@ import {
   generateWebhookSecret,
   isAllowedWebhookUrl,
 } from "~/server/api/webhooks";
+
+const log = createLogger("api.integration");
 
 /** How many live keys and webhooks one account may hold. */
 const MAX_KEYS = 10;
@@ -376,6 +387,26 @@ export const integrationRouter = createTRPCRouter({
   }),
 
   /**
+   * Whether this server can run the AI at all.
+   *
+   * Without a key the chat looked ready — input, example questions, a request
+   * counter — and the first message came back "temporarily unavailable", an
+   * outage that would never end. The chat reads this to say plainly that the
+   * assistant is not set up, and to keep the input closed. Booleans only:
+   * which provider, model or variable is missing is for the server log.
+   *
+   * Here rather than on the agent router because `embeddingsConfigured` is
+   * what decides whether documents are searchable by meaning or by words only.
+   */
+  aiStatus: protectedProcedure.query(() => ({
+    llmConfigured: isLlmConfigured(),
+    embeddingsConfigured: isEmbeddingConfigured(),
+    // Whether the primary model has a dial for how hard it thinks; the
+    // composer hides its effort menu when it does not.
+    reasoningEffort: reasoningEffortSupported(),
+  })),
+
+  /**
    * Register an uploaded file and index it.
    *
    * Two steps rather than one because the bytes are already at the upload
@@ -389,18 +420,66 @@ export const integrationRouter = createTRPCRouter({
    */
   addDocument: protectedProcedure
     .input(
-      z.object({
-        filename: z.string().trim().min(1).max(256),
-        storageKey: z.string().url().max(2000),
-        mimeType: z.string().max(128),
-        sizeBytes: z.number().int().positive().max(MAX_DOCUMENT_BYTES),
-        projectId: z.number().int().positive().nullable().default(null),
-      }),
+      z
+        .object({
+          filename: z.string().trim().min(1).max(256),
+          /**
+           * The upload callback's signed receipt (`uploadReceipt.ts`). When it
+           * is present the URL, size and type come from it, not from the fields
+           * below, and the file is removed from storage with the document.
+           */
+          receipt: z.string().max(4096).optional(),
+          /**
+           * Without a receipt: an UploadThing file URL, nothing else. Such a
+           * document is indexed but its file is never deleted from storage,
+           * because nothing proves it is the caller's.
+           */
+          storageKey: z.string().url().max(2000).optional(),
+          mimeType: z.string().max(128),
+          sizeBytes: z.number().int().positive().max(MAX_DOCUMENT_BYTES),
+          projectId: z.number().int().positive().nullable().default(null),
+        })
+        .refine((v) => v.receipt !== undefined || v.storageKey !== undefined, {
+          message: "Either receipt or storageKey is required.",
+        }),
     )
     .mutation(async ({ ctx, input }) => {
       await assertDocuments(ctx);
 
-      if (!isSupportedDocumentType(input.mimeType)) {
+      // Where the bytes are, decided before anything is written or fetched.
+      let storageKey: string;
+      let mimeType = input.mimeType;
+      let sizeBytes = input.sizeBytes;
+      if (input.receipt !== undefined) {
+        const upload = verifyUploadReceipt(input.receipt, ctx.session.user.id);
+        const file = upload ? parseUploadThingUrl(upload.url) : null;
+        if (!upload || !file || file.key !== upload.key) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This upload could not be verified. Upload the file again.",
+          });
+        }
+        storageKey = verifiedStorageKey(file);
+        mimeType = upload.type || input.mimeType;
+        sizeBytes = upload.size;
+        if (sizeBytes > MAX_DOCUMENT_BYTES) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This file is too large to index.",
+          });
+        }
+      } else {
+        const file = parseUploadThingUrl(input.storageKey!);
+        if (!file) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Only files uploaded through KAIROS can be indexed.",
+          });
+        }
+        storageKey = file.href;
+      }
+
+      if (!isSupportedDocumentType(mimeType)) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "Only PDF and plain-text files can be indexed.",
@@ -420,9 +499,9 @@ export const integrationRouter = createTRPCRouter({
           userId: ctx.session.user.id,
           projectId: input.projectId,
           filename: input.filename,
-          storageKey: input.storageKey,
-          mimeType: input.mimeType,
-          sizeBytes: input.sizeBytes,
+          storageKey,
+          mimeType,
+          sizeBytes,
         })
         .returning({ id: documents.id });
 
@@ -492,20 +571,21 @@ export const integrationRouter = createTRPCRouter({
           ),
         );
 
-      // Remove the file from Uploadthing. Best-effort: a failure here does not
-      // undo the row deletion. The user has already lost read access; an orphaned
-      // object in the upload bucket is a storage-cost concern, not a data-leak.
-      // Uploadthing URLs are "https://utfs.io/f/<fileKey>"; extract the key
-      // and call the management API. Skip gracefully if the URL is unexpected.
-      try {
-        const url = new URL(doc.storageKey);
-        const fileKey = url.pathname.replace(/^\/f\//, "");
-        if (fileKey) {
-          const utapi = new UTApi();
-          await utapi.deleteFiles([fileKey]);
+      // Remove the file from UploadThing — only when a receipt proved at
+      // registration that this user uploaded it. A bare URL may name anyone's
+      // file (an avatar, an attachment), and the management API deletes with
+      // the app's own credentials. Best-effort: a failure does not undo the row
+      // deletion, and an orphaned object is a storage cost, not a leak.
+      const fileKey = deletableUploadKey(doc.storageKey);
+      if (fileKey) {
+        try {
+          await new UTApi().deleteFiles([fileKey]);
+        } catch (err) {
+          log.warn("document file was not removed from storage", {
+            documentId: input.id,
+            err,
+          });
         }
-      } catch {
-        // Non-fatal: log at warn level so storage drift is visible in telemetry.
       }
 
       return { ok: true };

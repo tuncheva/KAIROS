@@ -195,6 +195,157 @@ describe("ProjectIntelligenceChat", () => {
     expect(await screen.findByText(/Theatre is on track/)).toBeInTheDocument();
   });
 
+  /* ---- Streamed answer (G-1) ---- */
+
+  /**
+   * The server streams the answer as `answer_delta` frames while A1 is still
+   * writing the rest of its object; the widget ignored them, so the user
+   * watched dots for the whole turn and the text landed in one piece.
+   */
+  it("shows the answer as it streams, then the validated result", async () => {
+    const encoder = new TextEncoder();
+    let push!: (event: string, data: unknown) => void;
+    let end!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            push = (event, data) =>
+              controller.enqueue(
+                encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+              );
+            end = () => controller.close();
+          },
+        });
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+        );
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    push("start", { conversationId: "conv_1" });
+    push("answer_delta", { text: "Theatre is " });
+    push("answer_delta", { text: "on track" });
+
+    expect(await screen.findByText("Theatre is on track")).toBeInTheDocument();
+    expect(screen.queryByTestId("thinking-indicator")).not.toBeInTheDocument();
+    // Still the same turn: nothing new can be sent until the result is in.
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "next");
+    expect(screen.getByText("Send")).toBeDisabled();
+
+    push("result", {
+      draftId: "draft_1",
+      conversationId: "conv_1",
+      latencyMs: 10,
+      a1: {
+        intent: { type: "answer" },
+        answer: { summary: "Theatre is on track.", details: ["10 tasks"] },
+      },
+    });
+    end();
+
+    expect(await screen.findByText(/Theatre is on track\./)).toBeInTheDocument();
+    expect(screen.queryByText("Theatre is on track")).not.toBeInTheDocument();
+    expect(screen.getByText("Send")).not.toBeDisabled();
+  });
+
+  /* ---- Failures ---- */
+
+  /**
+   * The bubble used to read "Something went wrong: LLM request failed (400):
+   * [{"error":…}]" — the server's English log message. Codes are translated;
+   * text the server sends is never shown.
+   */
+  it("translates an error code instead of showing the server's text", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        ["start", { conversationId: "conv_1" }],
+        ["error", { code: "AI_BAD_REQUEST", message: "LLM request failed (400): API key not valid" }],
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(
+      await screen.findByText("The assistant could not process this request. Try rephrasing it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/API key not valid/)).not.toBeInTheDocument();
+  });
+
+  it("shows a generic line for an error without a code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([["error", { message: "connection to 10.0.0.4:5432 refused" }]]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(await screen.findByText("Something went wrong. Please try again.")).toBeInTheDocument();
+    expect(screen.queryByText(/10\.0\.0\.4/)).not.toBeInTheDocument();
+  });
+
+  it("translates a refusal that comes before the stream", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "message is too long", code: "MESSAGE_TOO_LONG" }), {
+          status: 413,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "status?");
+    await user.click(screen.getByText("Send"));
+
+    expect(
+      await screen.findByText("Your message is too long. Shorten it and send it again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("message is too long")).not.toBeInTheDocument();
+  });
+
+  it("names the sub-agent that failed, without its raw error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        [
+          "result",
+          {
+            draftId: "draft_1",
+            conversationId: "conv_1",
+            latencyMs: 10,
+            a1: { intent: { type: "answer" }, answer: { summary: "Here is what I found." } },
+            plans: [],
+            handoffErrors: [
+              { agent: "task_planner", code: "AI_UNAVAILABLE" },
+              "Invalid A2 plan JSON: Exhausted repair attempts",
+            ],
+          },
+        ],
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "plan it");
+    await user.click(screen.getByText("Send"));
+
+    expect(await screen.findByText(/could not finish: The AI assistant is temporarily unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/A specialist agent could not finish: Something went wrong/)).toBeInTheDocument();
+    expect(screen.queryByText(/Exhausted repair attempts/)).not.toBeInTheDocument();
+  });
+
   /* ---- Thinking indicator ---- */
 
   it("shows thinking dots for non-greeting non-task messages", async () => {

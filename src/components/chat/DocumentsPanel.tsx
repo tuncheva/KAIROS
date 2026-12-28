@@ -14,6 +14,12 @@ import { RailCardsSkeleton } from "./ChatSkeletons";
 import { PendingDot } from "~/components/ui/PendingDot";
 type Translator = (key: string, values?: Record<string, unknown>) => string;
 
+/** The upload receipt `documentUploader.onUploadComplete` returns, if it returned one. */
+function receiptOf(serverData: unknown): string | undefined {
+  const receipt = (serverData as { receipt?: unknown } | null)?.receipt;
+  return typeof receipt === "string" ? receipt : undefined;
+}
+
 /**
  * The documents the agents can read, beside the conversation.
  *
@@ -70,9 +76,13 @@ export function DocumentsPanel() {
       // idea about ownership, project scope or entitlements, and `addDocument` is
       // where all three are enforced.
       for (const file of files) {
+        // The callback's signed receipt is what lets the server trust the file
+        // is this user's; without one only the URL goes, and the server treats
+        // it as unverified.
+        const receipt = receiptOf(file.serverData);
         add.mutate({
           filename: file.name,
-          storageKey: file.url,
+          ...(receipt ? { receipt } : { storageKey: file.ufsUrl }),
           mimeType: file.type || "application/pdf",
           sizeBytes: file.size,
           projectId: null,

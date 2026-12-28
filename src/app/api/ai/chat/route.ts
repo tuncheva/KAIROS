@@ -34,7 +34,7 @@ import { db } from "~/server/db";
 import type { TRPCContext } from "~/server/api/trpc";
 import { createLogger } from "~/server/logger";
 import { entitlementsFor } from "~/server/billing/entitlements";
-import { consumeRateLimit } from "~/server/security/rateLimit";
+import { consumeRateLimit, settleTurnCalls } from "~/server/security/rateLimit";
 import {
   handoffReplies,
   runAgentTurn,
@@ -43,11 +43,14 @@ import {
 import { isPinnable } from "~/server/llm/agents/registry";
 import { resolvePageContext } from "~/server/llm/context/pageContext";
 import { parsePageContext } from "~/lib/pageContext";
-import { LlmUnavailableError } from "~/server/llm/core/modelClient";
+import { publicAiError } from "~/server/llm/core/errorCodes";
+import { isLlmConfigured } from "~/server/llm/core/modelClient";
 import {
   isUserReasoningEffort,
   withUserReasoningEffort,
 } from "~/server/llm/core/effortScope";
+import { INTERACTIVE_RUN, RunBudget } from "~/server/llm/core/runBudget";
+import { UsageMeter, type TurnUsage } from "~/server/llm/core/usageMeter";
 import type { TargetAgent } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
 import {
   appendMessage,
@@ -60,6 +63,23 @@ import {
 // turn needs; this route must not be pushed onto an edge runtime.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/**
+ * The turn's own ceiling is 150 s (ADR-0011, `INTERACTIVE_RUN`); the rest is
+ * room for the title and summary that run after the response. A platform
+ * hint — the custom Node server ignores it, a serverless host does not.
+ */
+export const maxDuration = 180;
+
+/**
+ * How often an idle stream says it is still alive.
+ *
+ * A turn can be silent for long stretches — reasoning, a slow provider, a
+ * backoff — and a proxy in front of Node cuts a connection that has read
+ * nothing for a while (nginx's default is 60 s), leaving the user with "the
+ * connection closed" while the server kept working. An SSE comment line is
+ * ignored by every client, including ours.
+ */
+const HEARTBEAT_MS = 15_000;
 
 const log = createLogger("api.ai.chat");
 
@@ -83,6 +103,28 @@ function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+/**
+ * Sub-agent failures as the client may see them.
+ *
+ * Entries were raw `err.message` strings — a Zod dump, "Exhausted repair
+ * attempts", a provider body — glued under the answer. A string becomes a bare
+ * code here; an entry that already carries an agent and a code passes through.
+ */
+function publicHandoffErrors(
+  errors: ReadonlyArray<unknown>,
+): Array<{ agent?: string; code: string }> {
+  return errors.map((entry) => {
+    if (entry && typeof entry === "object" && "code" in entry) {
+      const { agent, code } = entry as { agent?: unknown; code?: unknown };
+      return {
+        ...(typeof agent === "string" ? { agent } : {}),
+        code: typeof code === "string" ? code : "AI_FAILED",
+      };
+    }
+    return { code: "AI_FAILED" };
+  });
+}
+
 /** The assistant row for a turn: A1's output, plus the sub-agents' replies when there are any. */
 function storedTurn(result: AgentTurnResult) {
   const replies = handoffReplies(result.plans);
@@ -93,23 +135,40 @@ export async function POST(request: Request) {
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
+    return Response.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // No key, endpoint or model: say so, before the message costs anything.
+  // Without this the turn ran, A1 caught the configuration error and answered
+  // "temporarily unavailable, try again in a few minutes" — advice that can
+  // never work — and the attempt was charged to the daily limit.
+  if (!isLlmConfigured()) {
+    return Response.json(
+      { error: "The AI assistant is not set up on this server.", code: "AI_NOT_CONFIGURED" },
+      { status: 503 },
+    );
   }
 
   let body: ChatRequestBody;
   try {
     body = (await request.json()) as ChatRequestBody;
   } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    return Response.json({ error: "Invalid JSON body", code: "BAD_REQUEST" }, { status: 400 });
   }
 
   const message =
     typeof body.message === "string" ? body.message.trim() : "";
   if (!message) {
-    return Response.json({ error: "message is required" }, { status: 400 });
+    return Response.json(
+      { error: "message is required", code: "MESSAGE_REQUIRED" },
+      { status: 400 },
+    );
   }
   if (message.length > MAX_MESSAGE_CHARS) {
-    return Response.json({ error: "message is too long" }, { status: 413 });
+    return Response.json(
+      { error: "message is too long", code: "MESSAGE_TOO_LONG", maxChars: MAX_MESSAGE_CHARS },
+      { status: 413 },
+    );
   }
 
   const projectId =
@@ -165,10 +224,14 @@ export async function POST(request: Request) {
   // budget, refused before any model call.
   try {
     await consumeRateLimit(userId, (await entitlementsFor(ctx)).aiRequestsPerDay);
-  } catch (err) {
-    const detail =
-      err instanceof Error ? err.message : "Rate limit exceeded";
-    return Response.json({ error: detail, code: "TOO_MANY_REQUESTS" }, { status: 429 });
+  } catch {
+    // The limiter's own message is English with a server-formatted time; the
+    // client has the plan's numbers from `agent.rateLimit` and says it in the
+    // user's language.
+    return Response.json(
+      { error: "Daily AI message limit reached.", code: "TOO_MANY_REQUESTS" },
+      { status: 429 },
+    );
   }
 
   // One select for the conversation, one for its recent turns — see
@@ -203,7 +266,21 @@ export async function POST(request: Request) {
    * message to store — the user's own message is stored either way, so a thread
    * that hit an error still reads back as something that was asked.
    */
-  let turn: { result: AgentTurnResult; latencyMs: number } | null = null;
+  let turn: { result: AgentTurnResult; latencyMs: number; usage: TurnUsage } | null = null;
+
+  /**
+   * Every model call the turn makes — A1, its tool iterations, any sub-agent,
+   * any JSON repair — reports here: the stored row says who answered and what
+   * it cost, and the calls nobody charged to the rate limit are charged after.
+   */
+  const meter = new UsageMeter();
+
+  /**
+   * ADR-0011's ceilings for the turn: 16 model calls and 150 s, every call
+   * inside it — sub-agents included — charged and bounded. Its signal aborts
+   * at the deadline or when the client goes away.
+   */
+  const budget = new RunBudget(INTERACTIVE_RUN, request.signal);
 
   // Registered before the stream runs, executed after it finishes. None of this
   // is anything the user can see, and `ensureTitle` and `maybeSummarize` are
@@ -239,6 +316,14 @@ export async function POST(request: Request) {
           agentId: pinnedAgent ?? "workspace_concierge",
           draftId: turn.result.plans[0]?.draftId ?? null,
           latencyMs: turn.latencyMs,
+          // The model that served the turn's first call, and the tokens of
+          // every call in it. Null rather than 0 when nothing was metered —
+          // a turn answered without a model call (a refusal) cost nothing,
+          // and 0 would read as a measurement.
+          model: turn.usage.model,
+          promptTokens: turn.usage.calls.length > 0 ? turn.usage.promptTokens : null,
+          completionTokens:
+            turn.usage.calls.length > 0 ? turn.usage.completionTokens : null,
         });
       } catch (err) {
         log.error("failed to persist assistant message", { err });
@@ -246,64 +331,118 @@ export async function POST(request: Request) {
     }
 
     // Independent of each other and of the writes above: one failing must not
-    // skip the other.
-    await Promise.allSettled([
-      history.length === 0
-        ? ensureTitle(ctx, conversationId, message)
-        : Promise.resolve(),
-      maybeSummarize(ctx, conversationId),
-    ]);
+    // skip the other. Metered on their own: a title and a summary are model
+    // calls the user's message caused, and nothing else charges them.
+    const background = new UsageMeter();
+    await background.run(() =>
+      Promise.allSettled([
+        history.length === 0
+          ? ensureTitle(ctx, conversationId, message)
+          : Promise.resolve(),
+        maybeSummarize(ctx, conversationId),
+      ]),
+    );
+
+    // ADR-0010: every model call counts. The door paid for one; the tool loop
+    // and JSON repair charged their own extras; the rest — each sub-agent's
+    // first call, the title, the summary — are charged here. Also for a turn
+    // that failed or was abandoned: its calls were made and billed upstream.
+    try {
+      await settleTurnCalls(userId, meter.usage(), 1);
+      await settleTurnCalls(userId, background.usage(), 0);
+    } catch (err) {
+      log.warn("failed to charge a turn's extra model calls", { err });
+    }
   });
+
+  /** Set once the stream is finished, or the client has gone. */
+  let closed = false;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let closed = false;
       const send = (event: string, data: unknown) => {
-        if (closed) return;
-        controller.enqueue(encoder.encode(sse(event, data)));
+        if (closed || request.signal.aborted) return;
+        // Once the client has gone, `enqueue` throws ("Controller is already
+        // closed") — and thrown from inside a tool or delta callback, that
+        // became the turn's own error.
+        try {
+          controller.enqueue(encoder.encode(sse(event, data)));
+        } catch {
+          closed = true;
+        }
       };
+
+      const heartbeat = setInterval(() => {
+        if (closed || request.signal.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(": ping\n\n"));
+        } catch {
+          closed = true;
+        }
+      }, HEARTBEAT_MS);
 
       try {
         send("start", { conversationId });
 
-        const result = await withUserReasoningEffort(effort, () =>
-          runAgentTurn({
-            ctx,
-            message,
-            scope: projectId ? { projectId } : undefined,
-            conversationHistory: history,
-            conversationSummary: summary,
-            pageContext,
-            priorTaskDraftId,
-            pinnedAgent,
-            signal: request.signal,
-            onToolCall: (name) => send("tool_call", { name }),
-            onSubAgent: (agent) => send("sub_agent", { agent }),
-            // G-1: the answer arrives as text while the rest of the object is
-            // still being generated. The `result` event still carries the whole
-            // validated object — this is the same bytes, seen earlier.
-            onAnswerDelta: (text) => send("answer_delta", { text }),
-          }),
+        const result = await budget.run(() =>
+          meter.run(() =>
+            withUserReasoningEffort(effort, () =>
+              runAgentTurn({
+                ctx,
+                message,
+                scope: projectId ? { projectId } : undefined,
+                conversationHistory: history,
+                conversationSummary: summary,
+                pageContext,
+                priorTaskDraftId,
+                pinnedAgent,
+                signal: budget.signal,
+                onToolCall: (name) => send("tool_call", { name }),
+                onSubAgent: (agent) => send("sub_agent", { agent }),
+                // G-1: the answer arrives as text while the rest of the
+                // object is still being generated. The `result` event still
+                // carries the whole validated object — the same bytes, seen
+                // earlier.
+                onAnswerDelta: (text) => send("answer_delta", { text }),
+              }),
+            ),
+          ),
         );
 
         const latencyMs = Date.now() - startedAt;
-        turn = { result, latencyMs };
-        send("result", { ...result, conversationId, latencyMs });
-      } catch (err) {
-        log.error("agent turn failed", { err });
-        send("error", {
-          message:
-            err instanceof Error
-              ? err.message
-              : "The assistant failed to answer.",
-          // Lets the client show its own localised "try again later" instead of
-          // an English message, when every model in the chain is down.
-          ...(err instanceof LlmUnavailableError ? { code: err.code } : {}),
+        // A turn the client walked away from is not stored. A1 answers an
+        // abort with its fallback reply, and that would sit in the history as
+        // "temporarily unavailable" — an answer the user never saw, to a
+        // question that was not the problem.
+        if (!request.signal.aborted) turn = { result, latencyMs, usage: meter.usage() };
+        send("result", {
+          ...result,
+          handoffErrors: publicHandoffErrors(result.handoffErrors),
+          conversationId,
+          latencyMs,
         });
+      } catch (err) {
+        if (request.signal.aborted) {
+          log.info("agent turn stopped: the client went away", { conversationId });
+          return;
+        }
+        log.error("agent turn failed", { err });
+        // A code and a safe sentence, never `err.message`: that is written for
+        // the log, and carried provider response bodies and the name of the
+        // missing environment variable into the chat bubble.
+        send("error", publicAiError(err));
       } finally {
+        clearInterval(heartbeat);
         closed = true;
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // Already closed: the client cancelled the stream.
+        }
       }
+    },
+    cancel() {
+      closed = true;
     },
   });
 

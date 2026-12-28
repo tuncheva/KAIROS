@@ -2430,6 +2430,26 @@
     "alreadyApplied": "These changes are already applied.",
     "appliedCount": "Applied {count} changes.",
     "aiUnavailable": "The AI assistant is temporarily unavailable. Please try again in a few minutes.",
+    "errors": {
+      "notConfigured": "The AI assistant is not set up on this server yet.",
+      "notConfiguredHint": "Whoever runs this server has to add a model provider key (LLM_PROVIDER and its LLM_API_KEY_… variable) to its environment and restart it. Until then the chat is off.",
+      "badRequest": "The assistant could not process this request. Try rephrasing it.",
+      "truncated": "The answer came out too long and was cut off. Try asking for less at once.",
+      "budgetExceeded": "This request took too long and was stopped. Try a simpler or narrower question.",
+      "messageTooLong": "Your message is too long. Shorten it and send it again.",
+      "sessionExpired": "Your session has expired. Please sign in again.",
+      "connectionClosed": "The connection closed before the assistant finished. Please try again.",
+      "network": "The server could not be reached. Check your connection and try again.",
+      "generic": "Something went wrong. Please try again.",
+      "handoffFailed": "{agent} could not finish: {reason}",
+      "handoffFailedUnnamed": "A specialist agent could not finish: {reason}"
+    },
+    "limitPopup": {
+      "title": "You’ve reached your limit for messages to KAIROS",
+      "body": "You can send up to {limit} AI messages per day.",
+      "resetsAt": "Your limit resets at",
+      "dismiss": "Got it"
+    },
     "noResponse": "I couldn’t generate a response for that. Could you try rephrasing your question?",
     "alreadyConfirmed": "Already confirmed — use Apply to execute.",
     "confirmFailed": "Confirm failed: {error}",

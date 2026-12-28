@@ -3,9 +3,9 @@
  *
  * The endpoint was always env-driven, but every switch meant rewriting four
  * variables by hand and remembering which model ids that particular gateway
- * namespaces how. That is a per-machine detail: this checkout runs against a
- * DeepSeek gateway, another runs on NVIDIA's free NIM tier, and neither wants
- * the other's values in its `.env`.
+ * namespaces how. That is a per-machine detail: one checkout runs against an
+ * office gateway, another against the Gemini API, and neither wants the
+ * other's values in its `.env`.
  *
  * So both live there at once. `LLM_PROVIDER` picks one; each preset carries the
  * base URL, the model chain and the *name* of the key variable it reads, so the
@@ -26,8 +26,10 @@
  * **Backup provider.** `LLM_BACKUP_PROVIDER` names a second preset that the
  * model client tries once every primary model has failed. It exists because a
  * fallback *model* on the same gateway shares that gateway's outages: on
- * 2026-10-11 NIM listed eight candidate models and only one of them served.
- * A second provider is a separate failure domain. `LLM_BACKUP_BASE_URL` /
+ * 2026-10-11 NVIDIA's NIM listed eight candidate models and only one of them
+ * served. A second provider is a separate failure domain. It is off by
+ * default: until a second host is set up, the fallback is the preset's second
+ * model on the same provider. `LLM_BACKUP_BASE_URL` /
  * `LLM_BACKUP_API_KEY` / `LLM_BACKUP_MODEL` / `LLM_BACKUP_MODEL_FAST` override
  * it the same way the primary variables do. The backup never borrows the shared
  * `LLM_API_KEY`: that key belongs to the primary, and sending it to a second
@@ -38,7 +40,7 @@
  * verifies a configuration the app never sends.
  */
 
-export const LLM_PROVIDERS = ["nvidia", "velocity", "deepseek", "gemini"] as const;
+export const LLM_PROVIDERS = ["gemini", "scaleway", "velocity", "deepseek"] as const;
 
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
@@ -59,27 +61,36 @@ interface ProviderPreset {
  * `deepseek-ai/deepseek-v4-flash` on NIM and `deepseek/deepseek-v4-flash` on
  * Velocity — which is most of what made switching by hand error-prone.
  *
- * NVIDIA's free tier is development-only: its terms forbid personal data and
- * permit training on content. See docs/llm-provider-research-2026-08-21.md.
+ * There is no NVIDIA preset (ADR-0015): the NIM trial terms forbid personal
+ * data and permit training on inputs, and every prompt carries workspace data.
+ * `LLM_PROVIDER=nvidia` is refused with that reason rather than served.
  *
- * The NIM preset is pinned to the one model that both served and wrote usable
- * Bulgarian when re-probed on 2026-10-11. The DeepSeek V4 ids it used to name
- * return 410 (end of life 2026-08-07). `kimi-k3`, `glm-5.3`,
- * `deepseek-v4.1-flash` and `gemma-4-31b-it` are listed in `/models` but sent no
- * first byte, and `nemotron-3-super` code-switches out of Bulgarian. So it has no
- * same-gateway fallback on purpose: the backup provider is the fallback.
+ * Gemini is the default (docs/research/llm-providers-2026-12.md).
+ * `gemini-3.5-flash-lite` leads: $0.30 / $2.50 per million tokens and no
+ * announced shutdown, where `gemini-3.8-flash`, the previous choice, doubles to
+ * $1.50 / $7.50 on 2027-01-01 and gets about 20 free requests a day.
+ * `gemini-3.1-flash-lite` is the fallback and the fast tier: its free quota is
+ * separate (quotas are per model), and its earliest shutdown is 2027-05-07 —
+ * replace it before then. The ids are unverified until `pnpm llm:probe` passes
+ * with a real key.
  *
- * Gemini's ids come from docs/llm-free-provider-research-2026-10-09.md and are
- * unverified until `pnpm llm:probe -- --backup` passes with a real key. Its
- * free quota is per model, which is why a second Gemini model is a worthwhile
- * fallback there while a second NIM model is not.
+ * Scaleway (Paris; zero data retention, a data processor under GDPR) is the
+ * backup provider's preset. Its host has to be allowed first, and its tool
+ * calling through chat completions needs `pnpm llm:probe -- --backup`.
  */
 const PRESETS: Record<LlmProvider, ProviderPreset> = {
-  nvidia: {
-    baseUrl: "https://integrate.api.nvidia.com/v1",
-    model: "openai/gpt-oss-20b",
-    fastModel: "openai/gpt-oss-20b",
-    keyVar: "LLM_API_KEY_NVIDIA",
+  gemini: {
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-3.5-flash-lite",
+    fallbackModel: "gemini-3.1-flash-lite",
+    fastModel: "gemini-3.1-flash-lite",
+    keyVar: "LLM_API_KEY_GEMINI",
+  },
+  scaleway: {
+    baseUrl: "https://api.scaleway.ai/v1",
+    model: "gpt-oss-120b",
+    fastModel: "gpt-oss-120b",
+    keyVar: "LLM_API_KEY_SCALEWAY",
   },
   velocity: {
     baseUrl: "https://chat.velocity.online/api/v1",
@@ -92,13 +103,12 @@ const PRESETS: Record<LlmProvider, ProviderPreset> = {
     model: "deepseek-chat",
     keyVar: "LLM_API_KEY_DEEPSEEK",
   },
-  gemini: {
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-3.8-flash",
-    fallbackModel: "gemini-3.1-flash-lite",
-    fastModel: "gemini-3.1-flash-lite",
-    keyVar: "LLM_API_KEY_GEMINI",
-  },
+};
+
+/** Presets that were taken out, and why — said when one is still named. */
+const REMOVED_PROVIDERS: Record<string, string> = {
+  nvidia:
+    "The NVIDIA preset was removed (ADR-0015): its terms forbid personal data and permit training on inputs.",
 };
 
 /** The variables this module reads. Satisfied by both `~/env` and `process.env`. */
@@ -139,6 +149,26 @@ function value(source: LlmEnvSource, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * The example keys of `.env.example` and the docs.
+ *
+ * A copied example used to count as configured: `isLlmConfigured()` said yes,
+ * every call went out with `nvapi-your-key-here`, failed with a 401 and read
+ * as "temporarily unavailable" — and the embedding sweep repeated it every
+ * five minutes. A placeholder is treated as no key at all.
+ */
+const PLACEHOLDER_KEY = /your[-_]?(?:api[-_]?)?key|key[-_]?here|^(?:sk|nvapi)-your|^change[-_]?me|^<[^>]*>$|^\.\.\.$/i;
+
+export function isPlaceholderKey(key: string): boolean {
+  return PLACEHOLDER_KEY.test(key.trim());
+}
+
+/** A key variable's value, or undefined when it is empty or an example. */
+function keyValue(source: LlmEnvSource, key: string): string | undefined {
+  const raw = value(source, key);
+  return raw && !isPlaceholderKey(raw) ? raw : undefined;
+}
+
 /** The named preset, or null for unset. An unknown name throws rather than silently falling back. */
 function selectPreset(
   source: LlmEnvSource,
@@ -146,10 +176,12 @@ function selectPreset(
 ): ProviderPreset | null {
   const name = value(source, variable)?.toLowerCase();
   if (!name) return null;
-  const preset = PRESETS[name as LlmProvider];
+  const preset = Object.hasOwn(PRESETS, name) ? PRESETS[name as LlmProvider] : undefined;
   if (!preset) {
+    const removed = Object.hasOwn(REMOVED_PROVIDERS, name) ? REMOVED_PROVIDERS[name] : undefined;
     throw new Error(
-      `${variable}="${name}" is not a known provider. Use one of ${LLM_PROVIDERS.join(", ")}, ` +
+      `${variable}="${name}" is not a known provider. ${removed ? `${removed} ` : ""}` +
+        `Use one of ${LLM_PROVIDERS.join(", ")}, ` +
         "or unset it and set the base URL / model variables directly.",
     );
   }
@@ -166,8 +198,8 @@ function resolveBackup(source: LlmEnvSource): ResolvedLlmLane | null {
   const preset = selectPreset(source, "LLM_BACKUP_PROVIDER");
   const baseUrl = value(source, "LLM_BACKUP_BASE_URL") ?? preset?.baseUrl;
   const apiKey =
-    value(source, "LLM_BACKUP_API_KEY") ??
-    (preset ? value(source, preset.keyVar) : undefined);
+    keyValue(source, "LLM_BACKUP_API_KEY") ??
+    (preset ? keyValue(source, preset.keyVar) : undefined);
   const model = value(source, "LLM_BACKUP_MODEL") ?? preset?.model;
   if (!baseUrl || !apiKey || !model) return null;
 
@@ -191,8 +223,8 @@ export function resolveLlmConfig(source: LlmEnvSource): ResolvedLlmConfig {
 
   const baseUrl = value(source, "LLM_BASE_URL") ?? preset?.baseUrl ?? "";
   const apiKey =
-    (preset ? value(source, preset.keyVar) : undefined) ??
-    value(source, "LLM_API_KEY") ??
+    (preset ? keyValue(source, preset.keyVar) : undefined) ??
+    keyValue(source, "LLM_API_KEY") ??
     "";
 
   const model = value(source, "LLM_MODEL") ?? preset?.model;

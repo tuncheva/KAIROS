@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Brain } from "~/components/ui/icons";
+import { api } from "~/trpc/react";
 
 import { ComposerMenu } from "./ComposerMenu";
 
@@ -80,6 +81,12 @@ export function EffortMenu({
   iconClassName = "h-3.5 w-3.5 shrink-0",
 }: Props) {
   const t = useTranslations("agents");
+  // Hidden when the configured model has no dial for it: the choice was sent
+  // nowhere, and the menu promised something the server could not do. While
+  // the status loads, or if it fails, the menu shows as before.
+  const status = api.integration.aiStatus.useQuery(undefined, { staleTime: 5 * 60_000 });
+
+  if (status.data?.reasoningEffort === false) return null;
 
   const label = isEffort(selected)
     ? t(`effort.${selected}`)

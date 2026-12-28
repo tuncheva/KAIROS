@@ -90,9 +90,10 @@ export const env = createEnv({
 
     // LLM Agent System (any OpenAI-compatible /chat/completions endpoint).
     //
-    // Optional so the app still boots with the AI disabled, but every agent
-    // call fails without a key — the model client logs a warning at startup
-    // rather than letting that surface as a vague chat error.
+    // Optional so the app still boots with the AI disabled. Without a key (or
+    // with the example one) every agent call fails, the chat says the assistant
+    // is not set up (`integration.aiStatus`), and the server log names the
+    // missing variable.
     /**
      * Named provider preset from `src/server/llm/core/providers.ts`, supplying
      * the base URL, model chain and which key variable to read. Lets one `.env`
@@ -110,10 +111,10 @@ export const env = createEnv({
     // Per-provider keys, read as LLM_API_KEY_<PROVIDER> in preference to the
     // shared one. Declared so both machines' keys can sit in one .env without
     // either being the "current" value that a switch has to overwrite.
-    LLM_API_KEY_NVIDIA: z.string().optional(),
+    LLM_API_KEY_GEMINI: z.string().optional(),
+    LLM_API_KEY_SCALEWAY: z.string().optional(),
     LLM_API_KEY_VELOCITY: z.string().optional(),
     LLM_API_KEY_DEEPSEEK: z.string().optional(),
-    LLM_API_KEY_GEMINI: z.string().optional(),
     /**
      * Second provider, tried after every primary model has failed — a separate
      * failure domain, unlike LLM_FALLBACK_MODEL on the same gateway. A preset
@@ -138,8 +139,12 @@ export const env = createEnv({
     LLM_MODEL_FAST: z.string().optional(),
     LLM_EMBEDDING_MODEL: z.string().optional(),
     LLM_EMBEDDING_DIMS: z.string().optional(),
-    /** "true" sends `input_type` (query | passage) — required by NVIDIA's asymmetric embedding models. */
-    LLM_EMBEDDING_INPUT_TYPE: z.enum(["true", "false"]).optional(),
+    /**
+     * How a text says whether it is a question or a passage: "prefix" puts
+     * Google's task prefixes in the text (gemini-embedding-2), "true" sends an
+     * `input_type` field (NVIDIA/Cohere-style models), "false" neither.
+     */
+    LLM_EMBEDDING_INPUT_TYPE: z.enum(["true", "false", "prefix"]).optional(),
     /**
      * Optional dedicated embedding endpoint. When set, embedding calls go here
      * instead of the main LLM base URL — use when the chat provider does not
@@ -294,10 +299,10 @@ export const env = createEnv({
     LLM_PROVIDER: process.env.LLM_PROVIDER,
     LLM_BASE_URL: process.env.LLM_BASE_URL,
     LLM_API_KEY: process.env.LLM_API_KEY,
-    LLM_API_KEY_NVIDIA: process.env.LLM_API_KEY_NVIDIA,
+    LLM_API_KEY_GEMINI: process.env.LLM_API_KEY_GEMINI,
+    LLM_API_KEY_SCALEWAY: process.env.LLM_API_KEY_SCALEWAY,
     LLM_API_KEY_VELOCITY: process.env.LLM_API_KEY_VELOCITY,
     LLM_API_KEY_DEEPSEEK: process.env.LLM_API_KEY_DEEPSEEK,
-    LLM_API_KEY_GEMINI: process.env.LLM_API_KEY_GEMINI,
     LLM_BACKUP_PROVIDER: process.env.LLM_BACKUP_PROVIDER,
     LLM_BACKUP_BASE_URL: process.env.LLM_BACKUP_BASE_URL,
     LLM_BACKUP_API_KEY: process.env.LLM_BACKUP_API_KEY,
