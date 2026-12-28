@@ -412,7 +412,7 @@ export async function maybeSummarize(
     }
 
     const toFold = await ctx.db
-      .select({ role: aiMessages.role, content: aiMessages.content })
+      .select({ id: aiMessages.id, role: aiMessages.role, content: aiMessages.content })
       .from(aiMessages)
       .where(
         and(
@@ -460,9 +460,13 @@ export async function maybeSummarize(
     const summary = toPlainText(res.content).slice(0, MAX_SUMMARY_CHARS);
     if (!summary) return;
 
+    // Up to the last row actually folded, not the watermark: the watermark row
+    // itself was excluded by `lt` and would be skipped by the next fold's `gt`,
+    // and rows past the 60-row cap must be picked up next time, not skipped.
+    const foldedThrough = toFold.at(-1)!.id;
     await ctx.db
       .update(aiConversations)
-      .set({ summary, summarizedThroughId: watermark })
+      .set({ summary, summarizedThroughId: foldedThrough })
       .where(eq(aiConversations.id, conversationId));
 
     log.debug("folded conversation history into summary", {
