@@ -1,5 +1,6 @@
  import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { emitWebhookEvent } from "~/server/api/webhooks";
 import {
   createTRPCRouter,
   protectedProcedure,
@@ -277,6 +278,14 @@ export const projectRouter = createTRPCRouter({
           id: project?.id,
           title: project?.title,
           organizationId: project?.organizationId,
+        });
+      }
+
+      if (project) {
+        emitWebhookEvent({
+          userId: ctx.session.user.id,
+          event: "project.created",
+          payload: { projectId: project.id, title: project.title, organizationId: project.organizationId },
         });
       }
 

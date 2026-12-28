@@ -1,6 +1,7 @@
 
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { emitWebhookEvent } from "~/server/api/webhooks";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import {
   assertProjectAccess,
@@ -174,6 +175,12 @@ export const taskRouter = createTRPCRouter({
           projectId: input.projectId,
           task,
         });
+
+        emitWebhookEvent({
+          userId: ctx.session.user.id,
+          event: "task.created",
+          payload: { taskId: task.id, projectId: task.projectId, title: task.title, status: task.status },
+        });
       }
 
       return task;
@@ -260,6 +267,12 @@ export const taskRouter = createTRPCRouter({
         task,
         oldStatus,
         newStatus: input.status,
+      });
+
+      emitWebhookEvent({
+        userId: ctx.session.user.id,
+        event: "task.status_changed",
+        payload: { taskId: input.taskId, projectId: task.projectId, oldStatus, newStatus: input.status },
       });
 
       return { success: true };
