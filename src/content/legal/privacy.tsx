@@ -522,12 +522,14 @@ function buildSections(facts: PrivacyFacts): LegalSection[] {
                 </p>
                 <Bullets
                     items={[
-                        "Your profile, preferences, sign-in methods, API keys, assistant conversations and connected calendars are deleted, and you are signed out on the device you closed the account from.",
+                        "Your profile, preferences, sign-in methods, API keys, assistant conversations and connected calendars are deleted, and you are signed out on every device.",
                         <>
-                            The records of the files you uploaded are deleted with the account, but the
-                            files themselves are not yet removed from our file storage provider
-                            (UploadThing) automatically, and stay reachable by anyone who has their
-                            link. To have them deleted, {writeToUs} and we will remove them by hand.
+                            The files you uploaded — documents, your profile picture and files you
+                            attached in the assistant chat — are deleted from our file storage provider
+                            (UploadThing) along with their records. Should the provider fail to delete
+                            some, they are logged and removed by hand; files uploaded before December
+                            2026 that the account has no record of may remain, and {writeToUs} to have
+                            them removed.
                         </>,
                         <>
                             <strong className="font-semibold text-fg-primary">

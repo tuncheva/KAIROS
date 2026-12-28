@@ -493,3 +493,32 @@ export type UserFollow = InferSelectModel<typeof userFollows>;
 
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
+
+/**
+ * Every file a user uploaded, as UploadThing reported it to the upload
+ * callback (`src/app/api/uploadthing/core.ts`).
+ *
+ * Avatars and chat attachments leave no other record of their file key — the
+ * avatar is stored as a bare URL the client chose — so without this, closing
+ * an account could not remove them from storage. A row here is proof the
+ * server saw this user complete the upload, which is what makes deleting the
+ * file with the app's own credentials safe.
+ */
+export const userUploads = createTable(
+  "user_upload",
+  (d) => ({
+    id: d.integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: d
+      .varchar("user_id", { length: 255 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fileKey: d.varchar("file_key", { length: 256 }).notNull().unique(),
+    /** The UploadThing route: `imageUploader`, `chatAttachment`, `documentUploader`. */
+    route: d.varchar({ length: 32 }).notNull(),
+    createdAt: d
+      .timestamp("created_at", { mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (t) => [index("user_upload_user_idx").on(t.userId)],
+);

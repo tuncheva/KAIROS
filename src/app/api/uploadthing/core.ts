@@ -1,7 +1,14 @@
 import { createUploadthing, type FileRouter } from "uploadthing/next";
 import { auth } from "~/server/auth";
+import { db } from "~/server/db";
+import { recordUpload } from "~/server/storage/userFiles";
 
 const f = createUploadthing();
+
+/*
+ * Every route records the upload (`user_upload`), so closing the account can
+ * remove the file from storage too — see `~/server/storage/userFiles`.
+ */
 
 export const ourFileRouter = {
   imageUploader: f({ image: { maxFileSize: "4MB", maxFileCount: 1 } })
@@ -11,6 +18,7 @@ export const ourFileRouter = {
       return { userId: session.user.id };
     })
     .onUploadComplete(async ({ metadata, file }) => {
+      await recordUpload(db, { userId: metadata.userId, fileKey: file.key, route: "imageUploader" });
       return { uploadedBy: metadata.userId, url: file.url };
     }),
   chatAttachment: f({ 
@@ -23,6 +31,7 @@ export const ourFileRouter = {
       return { userId: session.user.id };
     })
     .onUploadComplete(async ({ metadata, file }) => {
+      await recordUpload(db, { userId: metadata.userId, fileKey: file.key, route: "chatAttachment" });
       return { uploadedBy: metadata.userId, url: file.url, name: file.name };
     }),
   /**
@@ -48,6 +57,7 @@ export const ourFileRouter = {
       return { userId: session.user.id };
     })
     .onUploadComplete(async ({ metadata, file }) => {
+      await recordUpload(db, { userId: metadata.userId, fileKey: file.key, route: "documentUploader" });
       return {
         uploadedBy: metadata.userId,
         url: file.url,

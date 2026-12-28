@@ -188,12 +188,13 @@ describe("privacy policy — what the code does", () => {
   it("says uploaded files outlive the account exactly while the deletion leaves them", () => {
     const settings = readSrc("server/api/routers/settings.ts");
     const deletion = settings.slice(settings.indexOf("deleteAllData:"));
-    const deletesFiles = deletion.includes('deleteFiles');
+    const deletesFiles = deletion.includes('deleteFiles') || deletion.includes('deleteUserFiles(');
 
     const retention = render(facts()).section("retention");
     // When account deletion starts removing the files from UploadThing, this
     // fails until the policy stops saying they stay.
     expect(retention.includes("files themselves are not yet removed")).toBe(!deletesFiles);
+    expect(retention.includes("are deleted from our file storage provider")).toBe(deletesFiles);
   });
 
   it("lists the cookies without claiming there are only three", () => {
