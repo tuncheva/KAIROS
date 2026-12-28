@@ -500,9 +500,14 @@ export const taskRouter = createTRPCRouter({
     .input(z.object({ taskId: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
       const task = await taskProjectId(ctx.db, input.taskId);
-      const project = await assertProjectAccess(ctx, task.projectId, "read");
+      const access = await getProjectAccess(ctx, task.projectId);
+      if (!projectAccessAllows(access, "read")) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You don't have access to this project" });
+      }
       const me = ctx.session.user.id;
-      const isProjectOwner = project.createdById === me;
+      // The same owner rule deleteComment applies: ownership of an
+      // organization project lapses with the membership.
+      const isProjectOwner = access.isOwner;
 
       const rows = await ctx.db
         .select({
