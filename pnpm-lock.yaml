@@ -124,6 +124,9 @@ importers:
       '@eslint/eslintrc':
         specifier: ^3.3.3
         version: 3.3.3
+      '@napi-rs/canvas':
+        specifier: ^0.1.90
+        version: 0.1.90
       '@next/eslint-plugin-next':
         specifier: ^16.5.3
         version: 16.5.3(eslint@9.39.1(jiti@2.6.1))
@@ -5508,7 +5511,6 @@ snapshots:
       '@napi-rs/canvas-linux-x64-musl': 0.1.90
       '@napi-rs/canvas-win32-arm64-msvc': 0.1.90
       '@napi-rs/canvas-win32-x64-msvc': 0.1.90
-    optional: true
 
   '@napi-rs/wasm-runtime@0.2.12':
     dependencies:

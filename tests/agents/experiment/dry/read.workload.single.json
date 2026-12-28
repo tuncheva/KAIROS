@@ -1,0 +1,6 @@
+{
+  "single": [
+    { "tools": [{ "name": "getWorkloadByAssignee", "args": {} }] },
+    { "final": { "intent": { "type": "answer" }, "answer": { "summary": "Сухо изпълнение: най-натоварен е Иван Георгиев." } } }
+  ]
+}

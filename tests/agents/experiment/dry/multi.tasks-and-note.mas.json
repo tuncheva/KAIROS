@@ -1,0 +1,35 @@
+{
+  "a1": [
+    {
+      "final": {
+        "intent": { "type": "handoff", "scope": { "projectId": "$project:festival" } },
+        "handoffs": [
+          {
+            "targetAgent": "task_planner",
+            "context": { "projectId": "$project:festival" },
+            "userIntent": "Добави задача „Застраховка за щандовете“ във фестивала."
+          },
+          { "targetAgent": "notes_vault", "context": {}, "userIntent": "Запиши бележка да питам за цени на застраховката." }
+        ]
+      }
+    }
+  ],
+  "a2": [
+    {
+      "final": {
+        "agentId": "task_planner",
+        "summary": "Сухо изпълнение: нова задача.",
+        "creates": [{ "title": "Застраховка за щандовете", "projectId": "$project:festival" }]
+      }
+    }
+  ],
+  "a3": [
+    {
+      "final": {
+        "agentId": "notes_vault",
+        "summary": "Сухо изпълнение: нова бележка.",
+        "operations": [{ "type": "create", "content": "Да питам за цени на застраховката за щандовете." }]
+      }
+    }
+  ]
+}

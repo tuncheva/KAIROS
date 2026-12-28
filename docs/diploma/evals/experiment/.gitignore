@@ -1,0 +1,4 @@
+# Dry runs (`--dry`) only prove the pipeline; their numbers are not results.
+dry-*/
+# Probes spend quota but are not part of the analysis.
+probe-*/

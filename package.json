@@ -18,6 +18,8 @@
     "db:verify": "dotenv -e .env -- tsx scripts/verify-schema.ts",
     "dev": "node --max-old-space-size=8192 --disable-warning=ExperimentalWarning server.ts",
     "dev:next": "next dev --webpack",
+    "eval:experiment": "tsx --tsconfig scripts/tsconfig.scripts.json scripts/eval-experiment.ts",
+    "eval:experiment:report": "tsx --tsconfig scripts/tsconfig.scripts.json scripts/eval-experiment.ts report",
     "eval:live": "dotenv -e .env -- vitest run --config vitest.eval.config.ts",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
     "format:write": "prettier --write \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
@@ -81,6 +83,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.3",
+    "@napi-rs/canvas": "^0.1.90",
     "@next/eslint-plugin-next": "^16.5.3",
     "@tailwindcss/postcss": "^4.0.15",
     "@testing-library/jest-dom": "^6.9.1",

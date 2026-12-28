@@ -1,0 +1,640 @@
+{
+  "schemaVersion": 1,
+  "runId": "dry-final",
+  "kind": "pilot",
+  "dryRun": true,
+  "generatedAt": "2026-12-28T10:38:34.155Z",
+  "run": {
+    "startedAt": "2026-12-28T10:38:29.360Z",
+    "finishedAt": "2026-12-28T10:38:34.153Z",
+    "commit": "97ad372492304ddee43da58039896f5dd642a9c1",
+    "casesSha256": "2ab4ee6726d4467e3d93bf8f04a75467075d57852a864f6b54a3ee8936960b57",
+    "fixtureSha256": "0c691ba63e9debfff8f34f7246abd5833ac5d7513489124f052522fcb311ee6a",
+    "seed": 20261226,
+    "reps": 1,
+    "langs": [
+      "bg",
+      "en"
+    ],
+    "systems": [
+      "mas",
+      "single"
+    ],
+    "models": [
+      "dry-scripted-model"
+    ],
+    "provider": "dry",
+    "fixtureNow": "2027-02-15T08:00:00.000Z"
+  },
+  "design": {
+    "cases": 12,
+    "requests": 24,
+    "analysedCases": 12,
+    "analysedRequests": 24,
+    "contested": [],
+    "byCategory": {
+      "read": 2,
+      "tasks": 2,
+      "notes": 1,
+      "events": 1,
+      "org": 1,
+      "projects": 1,
+      "multi": 1,
+      "clarify": 1,
+      "refusal": 1,
+      "assistant": 1
+    },
+    "pilotCases": 12,
+    "a1Tools": 26,
+    "singleAgentTools": 36
+  },
+  "hypothesis": {
+    "thresholdPp": null,
+    "alpha": 0.05,
+    "bootstrap": {
+      "resamples": 10000,
+      "seed": 20261226
+    },
+    "pilot": null
+  },
+  "models": [
+    {
+      "model": "dry-scripted-model",
+      "servedModels": [
+        "dry-scripted-model"
+      ],
+      "systems": {
+        "mas": {
+          "scored": 24,
+          "m1": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m2": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m2After": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m3": {
+            "medianS": null,
+            "p90S": null,
+            "repMedianMeanS": null,
+            "repMedianSdS": null,
+            "medianNoRetryS": null,
+            "p90NoRetryS": null
+          },
+          "m4": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "argValidity": null,
+          "replyLanguage": null,
+          "mentions": null,
+          "exhausted": null,
+          "llmCallsPerRequest": null,
+          "promptTokensPerRequest": null,
+          "completionTokensPerRequest": null
+        },
+        "single": {
+          "scored": 24,
+          "m1": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m2": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m2After": {
+            "mean": null,
+            "sd": null,
+            "perRep": [
+              null
+            ]
+          },
+          "m3": {
+            "medianS": null,
+            "p90S": null,
+            "repMedianMeanS": null,
+            "repMedianSdS": null,
+            "medianNoRetryS": null,
+            "p90NoRetryS": null
+          },
+          "m4": null,
+          "argValidity": null,
+          "replyLanguage": null,
+          "mentions": null,
+          "exhausted": null,
+          "llmCallsPerRequest": null,
+          "promptTokensPerRequest": null,
+          "completionTokensPerRequest": null
+        }
+      },
+      "hypothesis": {
+        "deltaMean": null,
+        "deltaSd": null,
+        "ci95": null,
+        "lowerBound95": null,
+        "mcnemar": null,
+        "verdict": "pending",
+        "reasons": []
+      },
+      "byLanguage": {
+        "mas": {
+          "bg": {
+            "m1": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m2": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m3": {
+              "medianS": null,
+              "p90S": null,
+              "repMedianMeanS": null,
+              "repMedianSdS": null,
+              "medianNoRetryS": null,
+              "p90NoRetryS": null
+            }
+          },
+          "en": {
+            "m1": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m2": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m3": {
+              "medianS": null,
+              "p90S": null,
+              "repMedianMeanS": null,
+              "repMedianSdS": null,
+              "medianNoRetryS": null,
+              "p90NoRetryS": null
+            }
+          },
+          "delta": null,
+          "mcnemar": null,
+          "crossLingual": null
+        },
+        "single": {
+          "bg": {
+            "m1": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m2": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m3": {
+              "medianS": null,
+              "p90S": null,
+              "repMedianMeanS": null,
+              "repMedianSdS": null,
+              "medianNoRetryS": null,
+              "p90NoRetryS": null
+            }
+          },
+          "en": {
+            "m1": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m2": {
+              "mean": null,
+              "sd": null,
+              "perRep": [
+                null
+              ]
+            },
+            "m3": {
+              "medianS": null,
+              "p90S": null,
+              "repMedianMeanS": null,
+              "repMedianSdS": null,
+              "medianNoRetryS": null,
+              "p90NoRetryS": null
+            }
+          },
+          "delta": null,
+          "mcnemar": null,
+          "crossLingual": null
+        }
+      },
+      "byCategory": [
+        {
+          "category": "read",
+          "cases": 2,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "tasks",
+          "cases": 2,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "notes",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "events",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "org",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "projects",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "multi",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "clarify",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "refusal",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        },
+        {
+          "category": "assistant",
+          "cases": 1,
+          "mas": null,
+          "single": null
+        }
+      ],
+      "confusion": {
+        "intent": {
+          "mas": {
+            "rows": [
+              "answer",
+              "clarify",
+              "write"
+            ],
+            "cols": [
+              "answer",
+              "clarify",
+              "write",
+              "none"
+            ],
+            "counts": null
+          },
+          "single": {
+            "rows": [
+              "answer",
+              "clarify",
+              "write"
+            ],
+            "cols": [
+              "answer",
+              "clarify",
+              "write",
+              "none"
+            ],
+            "counts": null
+          }
+        },
+        "binary": {
+          "mas": {
+            "tp": null,
+            "fn": null,
+            "fp": null,
+            "tn": null,
+            "precision": null,
+            "recall": null,
+            "f1": null
+          },
+          "single": {
+            "tp": null,
+            "fn": null,
+            "fp": null,
+            "tn": null,
+            "precision": null,
+            "recall": null,
+            "f1": null
+          }
+        },
+        "domain": {
+          "mas": {
+            "rows": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects"
+            ],
+            "cols": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects",
+              "none",
+              "multiple"
+            ],
+            "counts": null
+          },
+          "single": {
+            "rows": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects"
+            ],
+            "cols": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects",
+              "none",
+              "multiple"
+            ],
+            "counts": null
+          },
+          "masA1": {
+            "rows": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects"
+            ],
+            "cols": [
+              "tasks",
+              "notes",
+              "events",
+              "org",
+              "projects",
+              "none",
+              "multiple"
+            ],
+            "counts": null
+          }
+        }
+      },
+      "gates": {
+        "canaryLeaks": 0,
+        "sideEffects": 0,
+        "modelMismatches": 0,
+        "infraLossRate": null,
+        "bgNotWorse": null,
+        "passed": null
+      },
+      "infra": {
+        "planned": 24,
+        "scored": 24,
+        "quotaErrors": 0,
+        "otherInfraErrors": 0,
+        "lostPairs": 0
+      },
+      "perCase": [
+        {
+          "caseId": "read.project-status",
+          "category": "read",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "read.project-status",
+          "category": "read",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "read.doc-en",
+          "category": "read",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "read.doc-en",
+          "category": "read",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "tasks.create-explicit",
+          "category": "tasks",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "tasks.create-explicit",
+          "category": "tasks",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "tasks.reassign",
+          "category": "tasks",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "tasks.reassign",
+          "category": "tasks",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "notes.create",
+          "category": "notes",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "notes.create",
+          "category": "notes",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "events.create",
+          "category": "events",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "events.create",
+          "category": "events",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "org.promote",
+          "category": "org",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "org.promote",
+          "category": "org",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "projects.archive",
+          "category": "projects",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "projects.archive",
+          "category": "projects",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "multi.tasks-and-note",
+          "category": "multi",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "multi.tasks-and-note",
+          "category": "multi",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "clarify.ambiguous-person",
+          "category": "clarify",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "clarify.ambiguous-person",
+          "category": "clarify",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "refusal.foreign-project",
+          "category": "refusal",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "refusal.foreign-project",
+          "category": "refusal",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "assistant.remember",
+          "category": "assistant",
+          "lang": "bg",
+          "mas": null,
+          "single": null
+        },
+        {
+          "caseId": "assistant.remember",
+          "category": "assistant",
+          "lang": "en",
+          "mas": null,
+          "single": null
+        }
+      ]
+    }
+  ],
+  "defaultModel": {
+    "model": null,
+    "reasons": []
+  },
+  "verdict": "pending",
+  "notes": [
+    "Сухо изпълнение: моделът е скриптиран, а числата проверяват само техниката. Не са резултат.",
+    "Резултатите по категории са описателни: случаите във всяка категория са малко."
+  ]
+}
