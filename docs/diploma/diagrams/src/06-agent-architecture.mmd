@@ -1,12 +1,15 @@
 %% Фигура 6 – Архитектура на многоагентната система
+%% Имена: src/lib/agentNames.ts. Модел: src/server/llm/core/providers.ts (Gemini по подразбиране).
+%% Таван на хода: src/server/llm/core/runBudget.ts. Делегиране: MAX_SUB_AGENTS в orchestrator/handoff.ts.
 flowchart TB
   user(["Потребител"])
-  rl["Ограничител на заявките · дневен лимит"]
-  orch["Оркестратор · един сървърен ход"]
-  mentor["Mentor · отговаря сам или делегира"]
+  rl["Ограничител на заявките · дневен лимит според плана"]
+  orch["Оркестратор · един сървърен ход<br>до 16 извиквания на модела и 150 s"]
+  mentor["Mentor · координатор, само чете<br>отговаря сам или делегира"]
   tools[("Инструменти за четене<br>с проверка на правата")]
+  llm[["Езиков модел през OpenAI-съвместим интерфейс<br>по подразбиране Gemini: gemini-3.5-flash-lite,<br>резервен gemini-3.1-flash-lite"]]
   answer(["Отговор към потребителя"])
-  subgraph SPEC["Специализирани агенти · без инструменти, получават контекстен пакет"]
+  subgraph SPEC["Пишещи агенти · без инструменти, получават контекстен пакет"]
     direction LR
     od["Odysseus<br>задачи"]
     mn["Mnemosyne<br>бележки"]
@@ -15,7 +18,7 @@ flowchart TB
     da["Daedalus<br>проекти"]
   end
   plan["План (JSON), валидиран със Zod"]
-  life["Draft → Confirm → Apply → Undo<br>отмяна: само задачи и бележки"]
+  life["Чернова → потвърждение → прилагане → отмяна<br>отмяна: само задачи и бележки, до 10 минути"]
   subgraph SCH["По график, отделно от разговора"]
     direction LR
     tick["Планировчик в WS сървъра<br>на всеки 5 минути"] --> agents4["Hemera · Argus · Nestor · Clio<br>потребителски графици · напомняния"] --> ntf(["Известие в приложението<br>и/или имейл"])
@@ -23,6 +26,9 @@ flowchart TB
   user --> rl --> orch --> mentor
   mentor <--> tools
   mentor -->|"отговор"| answer
-  mentor -->|"делегиране, до 3 агента"| SPEC
+  mentor -->|"делегиране, до 3 агента паралелно"| SPEC
   orch -.->|"агент, избран от потребителя<br>(без Mentor)"| SPEC
   SPEC --> plan --> life
+  mentor -.- llm
+  SPEC -.- llm
+  agents4 -.- llm

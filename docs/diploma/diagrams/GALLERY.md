@@ -84,7 +84,7 @@ flowchart TB
   root["kairosonline.net"]
   subgraph PUB["Публична част"]
     direction TB
-    p1["/ – начало · /about · /careers"] --- p2["/pricing · /contact"] --- p3["/privacy · /terms · /events/[id]"]
+    p1["/ – начало · /about · /about/evaluation"] --- p2["/pricing · /contact"] --- p3["/privacy · /events/[id]"]
   end
   subgraph ACC["Достъп"]
     direction TB
@@ -124,8 +124,8 @@ flowchart LR
     l1["<b>Презентационен слой</b><br>Next.js 16 · React 19 · Tailwind CSS 4<br>GSAP · Chart.js · next-intl (2 езика: български и английски)"]
     l2["<b>Комуникационен слой</b><br>tRPC v11 (17 рутера) · TanStack Query<br>Next.js API Routes · Socket.IO (отделен сървър)"]
     l3["<b>Бизнес логика и ИИ</b><br>Оркестратор · 6 разговорни агента: Mentor и 5 специализирани<br>цикъл с инструменти · RAG над документи · дълготрайна памет<br>4 планирани агента и потребителски графици · поправка на JSON · Zod схеми"]
-    l4["<b>Слой за данни</b><br>PostgreSQL (59 таблици, pgvector) · Drizzle ORM<br>48 миграции · Redis (по избор: лимити, pub/sub)"]
-    l5["<b>Външни услуги</b><br>Доставчик на езикови модели (OpenAI-съвместим) · OAuth 2.0 (Google, Microsoft)<br>Resend · Stripe · UploadThing · OpenStreetMap · Google Calendar · Web Push"]
+    l4["<b>Слой за данни</b><br>PostgreSQL (59 таблици, pgvector) · Drizzle ORM<br>50 миграции · Redis (по избор: лимити, pub/sub)"]
+    l5["<b>Външни услуги</b><br>Езиков модел през OpenAI-съвместим интерфейс (по подразбиране Gemini) · OAuth 2.0 (Google, Microsoft)<br>Resend · Stripe · UploadThing · OpenStreetMap · Google Calendar · Web Push"]
     l1 <--> l2 <--> l3 <--> l4 <--> l5
   end
   SEC["<b>Сигурност</b><br>(пресичащ слой)<br><br>NextAuth.js v5<br>Argon2id<br>JWT сесии<br>Zod валидация<br>RBAC с 8 права<br>AES-256-GCM<br>PBKDF2 (210 000 итерации)<br>лимити с плъзгащ прозорец<br>HTTP заглавия"]
@@ -144,38 +144,42 @@ flowchart LR
 Изходен файл: [`src/05-data-domains.mmd`](src/05-data-domains.mmd) · [PNG](out/05-data-domains.png) · [SVG](out/05-data-domains.svg) · [HTML](out/05-data-domains.html)
 
 ```mermaid
+---
+title: 59 таблици в 8 домейна
+---
 %% Фигура 5 – Домейни в релационния модел (проверка: всички таблици точно веднъж)
+%% 59 таблици в src/server/db/schemas, групирани в осем домейна, както казва текстът.
+%% Числото в скоби е броят таблици в домейна; сумата е 59.
 flowchart LR
-  subgraph D1["Потребители и достъп"]
+  subgraph D1["Потребители и достъп (8)"]
     d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow<br>push_subscriptions"]
   end
-  subgraph D2["Организации"]
+  subgraph D2["Организации (6)"]
     d2["organizations · organization_members<br>organization_roles · organization_invites<br>organization_join_codes · invite_suppressions"]
   end
-  subgraph D3["Проекти и задачи"]
+  subgraph D3["Проекти и задачи (6)"]
     d3["projects · project_collaborators<br>tasks · task_dependencies<br>task_comments · task_activity_log"]
   end
-  subgraph D4["Бележки"]
+  subgraph D4["Бележки (3)"]
     d4["notebooks · sticky_notes · note_shares"]
   end
-  subgraph D5["Събития"]
+  subgraph D5["Събития (6)"]
     d5["event · event_rsvp · event_like<br>event_comment · event_save · event_cohost"]
   end
-  subgraph D6["Комуникация"]
+  subgraph D6["Комуникация (6)"]
     d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications"]
   end
-  subgraph D7["ИИ слой"]
-    d7["ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders"]
+  subgraph D7["ИИ слой (17)"]
+    direction TB
+    d7["Разговори, памет и графици (7)<br>ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders"]
+    d9["Чернови и прилагания на пишещите агенти (10)<br>agent_task_planner_drafts · agent_task_planner_applies<br>agent_notes_vault_drafts · agent_notes_vault_applies<br>agent_events_publisher_drafts · agent_events_publisher_applies<br>agent_org_admin_drafts · agent_org_admin_applies<br>agent_project_manager_drafts · agent_project_manager_applies"]
+    d7 ~~~ d9
   end
-  subgraph D9["ИИ слой: чернови и прилагания на пишещите агенти"]
-    d9["agent_task_planner_drafts · agent_task_planner_applies<br>agent_notes_vault_drafts · agent_notes_vault_applies<br>agent_events_publisher_drafts · agent_events_publisher_applies<br>agent_org_admin_drafts · agent_org_admin_applies<br>agent_project_manager_drafts · agent_project_manager_applies"]
-  end
-  subgraph D8["Интеграции"]
+  subgraph D8["Интеграции (7)"]
     d8["documents · document_chunks<br>api_keys · webhooks · webhook_deliveries<br>calendar_connections · external_events"]
   end
   D1 ~~~ D2 ~~~ D3 ~~~ D4
   D5 ~~~ D6 ~~~ D7 ~~~ D8
-  D7 ~~~ D9
 ```
 
 ## Фигура 6. Архитектура на многоагентната система на KAIROS
@@ -184,14 +188,17 @@ flowchart LR
 
 ```mermaid
 %% Фигура 6 – Архитектура на многоагентната система
+%% Имена: src/lib/agentNames.ts. Модел: src/server/llm/core/providers.ts (Gemini по подразбиране).
+%% Таван на хода: src/server/llm/core/runBudget.ts. Делегиране: MAX_SUB_AGENTS в orchestrator/handoff.ts.
 flowchart TB
   user(["Потребител"])
-  rl["Ограничител на заявките · дневен лимит"]
-  orch["Оркестратор · един сървърен ход"]
-  mentor["Mentor · отговаря сам или делегира"]
+  rl["Ограничител на заявките · дневен лимит според плана"]
+  orch["Оркестратор · един сървърен ход<br>до 16 извиквания на модела и 150 s"]
+  mentor["Mentor · координатор, само чете<br>отговаря сам или делегира"]
   tools[("Инструменти за четене<br>с проверка на правата")]
+  llm[["Езиков модел през OpenAI-съвместим интерфейс<br>по подразбиране Gemini: gemini-3.5-flash-lite,<br>резервен gemini-3.1-flash-lite"]]
   answer(["Отговор към потребителя"])
-  subgraph SPEC["Специализирани агенти · без инструменти, получават контекстен пакет"]
+  subgraph SPEC["Пишещи агенти · без инструменти, получават контекстен пакет"]
     direction LR
     od["Odysseus<br>задачи"]
     mn["Mnemosyne<br>бележки"]
@@ -200,7 +207,7 @@ flowchart TB
     da["Daedalus<br>проекти"]
   end
   plan["План (JSON), валидиран със Zod"]
-  life["Draft → Confirm → Apply → Undo<br>отмяна: само задачи и бележки"]
+  life["Чернова → потвърждение → прилагане → отмяна<br>отмяна: само задачи и бележки, до 10 минути"]
   subgraph SCH["По график, отделно от разговора"]
     direction LR
     tick["Планировчик в WS сървъра<br>на всеки 5 минути"] --> agents4["Hemera · Argus · Nestor · Clio<br>потребителски графици · напомняния"] --> ntf(["Известие в приложението<br>и/или имейл"])
@@ -208,9 +215,12 @@ flowchart TB
   user --> rl --> orch --> mentor
   mentor <--> tools
   mentor -->|"отговор"| answer
-  mentor -->|"делегиране, до 3 агента"| SPEC
+  mentor -->|"делегиране, до 3 агента паралелно"| SPEC
   orch -.->|"агент, избран от потребителя<br>(без Mentor)"| SPEC
   SPEC --> plan --> life
+  mentor -.- llm
+  SPEC -.- llm
+  agents4 -.- llm
 ```
 
 ## Фигура 7, 19. Последователност на един ход на многоагентната система
@@ -218,7 +228,10 @@ flowchart TB
 Изходен файл: [`src/07-agent-turn.mmd`](src/07-agent-turn.mmd) · [PNG](out/07-agent-turn.png) · [SVG](out/07-agent-turn.svg) · [HTML](out/07-agent-turn.html)
 
 ```mermaid
-%% Фигура 7 и 19 – Последователност на един ход (стъпки 4–8: цикъл с инструменти; 10: валидация; 14–17: жизнен цикъл)
+%% Фигура 7 и 19 – Последователност на един ход (стъпки 4–8: цикъл с инструменти; 10: валидация)
+%% Лимити: src/server/llm/core/runBudget.ts (16 извиквания на модела, 150 s за целия ход;
+%% до 8 инструмента от едно извикване, 10 s на инструмент) и core/toolLoop.ts
+%% (до 8 стъпки и 90 s в цикъла с инструменти, резултат до 12 000 знака).
 sequenceDiagram
   autonumber
   actor U as Потребител
@@ -226,14 +239,14 @@ sequenceDiagram
   participant S as Сървър /api/ai/chat
   participant M as Mentor (модел)
   participant DB as PostgreSQL
-  participant A as Специализирани агенти (до 3, паралелно)
+  participant A as Пишещи агенти (до 3, паралелно)
   U->>UI: съобщение
   UI->>S: заявка
-  S->>S: ограничител на заявките
+  S->>S: дневен лимит на заявките
   S->>M: промпт и контекст на страницата
-  M->>S: извикване на инструмент
+  M->>S: извикване на инструменти (до 8 наведнъж)
   S->>S: проверка на правата
-  S->>DB: четене
+  S->>DB: четене (до 10 s на инструмент)
   S-->>M: резултат (до 12 000 знака)
   Note over S,M: стъпки 4–8 се повтарят до 8 пъти, най-много 90 s
   M-->>S: решение (JSON)
@@ -245,8 +258,12 @@ sequenceDiagram
     A-->>S: план (JSON), валидиран
     S->>DB: записва черновата
     S-->>UI: показва черновата
+  end
+  Note over S,A: целият ход: до 16 извиквания на модела и 150 s,<br>иначе спира с ясно съобщение
+  opt потвърждение (отделна заявка)
     U->>UI: потвърждава
     UI->>S: прилага (авторизация на всяка операция,<br>образ преди промяната за задачи и бележки)
+    S->>DB: записва промените и реда за прилагане
   end
 ```
 
@@ -256,14 +273,16 @@ sequenceDiagram
 
 ```mermaid
 %% Фигура 8 и 18 – Жизнен цикъл на плана (статуси от src/server/db/schemas/enums.ts)
+%% Отмяна: src/server/llm/undo.ts (UNDO_WINDOW_MS = 10 мин., колона undone_at, миграция 0057).
+%% Автоматично прилагане: src/server/llm/agents/smallPlans.ts (AUTO_APPLY_MAX_CHANGES = 3).
 stateDiagram-v2
   direction TB
   [*] --> draft: агентът връща план, валидиран със Zod
   draft --> confirmed: потребителят потвърждава
+  draft --> confirmed: автоматично, ако е включено – до 3 промени без изтриване (задачи) или до 3 нови бележки
   confirmed --> expired: токенът за потвърждение изтича след 10 минути, прилагането се отказва
   confirmed --> applied: прилагане с авторизация, за задачи и бележки се записва образ преди промяната
-  draft --> confirmed: автоматично, само малък план за задачи или бележки, ако е включено
-  applied --> undone: Undo до 10 минути, задачи и бележки, без изтривания
+  applied --> undone: Undo до 10 минути, задачи и бележки, без изтривания, само веднъж (undone_at)
   expired --> [*]
   applied --> [*]
   undone --> [*]
@@ -271,7 +290,7 @@ stateDiagram-v2
   state "Потвърдена (confirmed)" as confirmed
   state "Изтекъл токен (expired, не се записва)" as expired
   state "Приложена (applied)" as applied
-  state "Отменена (Undo, не е статус в базата)" as undone
+  state "Отменена (undone_at е попълнено в реда на прилагането)" as undone
 ```
 
 ## Фигура 9. Конвейер за извличане с обогатяване над качени документи
@@ -483,6 +502,8 @@ flowchart TB
 
 ```mermaid
 %% Фигура 17 – Релационен модел (основни таблици). Генериран от src/server/db/schemas; проверява се спрямо схемата.
+%% Състояние след миграция 0057 (последната от 50 SQL файла в src/server/db/migrations): 0056 записва имейлите с малки букви
+%% (само данни), 0057 добавя undone_at в agent_task_planner_applies и agent_notes_vault_applies.
 erDiagram
   user {
     varchar id PK
@@ -607,6 +628,7 @@ erDiagram
     integer org_id FK
     enum status
     varchar plan_hash
+    timestamp expires_at
   }
   agent_task_planner_applies {
     integer id PK
@@ -615,8 +637,27 @@ erDiagram
     integer project_id FK
     text before_json
     text result_json
+    timestamp undone_at
+    timestamp created_at
+  }
+  agent_notes_vault_drafts {
+    varchar id PK
+    varchar user_id FK
+    enum status
+    varchar plan_hash
+    timestamp expires_at
+  }
+  agent_notes_vault_applies {
+    integer id PK
+    varchar draft_id FK
+    varchar user_id FK
+    text before_json
+    text result_json
+    timestamp undone_at
+    timestamp created_at
   }
   agent_task_planner_drafts ||--o{ agent_task_planner_applies : "draft_id"
+  agent_notes_vault_drafts ||--o{ agent_notes_vault_applies : "draft_id"
   ai_conversations ||--o{ ai_messages : "conversation_id"
   documents ||--o{ document_chunks : "document_id"
   event ||--o{ event_rsvp : "event_id"
@@ -635,6 +676,8 @@ erDiagram
   tasks ||--o{ task_dependencies : "blocked_task_id"
   tasks ||--o{ task_dependencies : "blocking_task_id"
   tasks ||--o{ tasks : "parent_task_id"
+  user ||--o{ agent_notes_vault_applies : "user_id"
+  user ||--o{ agent_notes_vault_drafts : "user_id"
   user ||--o{ agent_task_planner_applies : "user_id"
   user ||--o{ agent_task_planner_drafts : "user_id"
   user ||--o{ ai_conversations : "user_id"
