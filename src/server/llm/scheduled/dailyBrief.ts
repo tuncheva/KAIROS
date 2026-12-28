@@ -57,7 +57,7 @@ export async function collectBriefFacts(
   userId: string,
   findings: Finding[],
 ): Promise<BriefFacts> {
-  const scope = await loadVisibleScope(ctx, userId);
+  const scope = await loadVisibleScope(ctx, userId, { workspaces: "all" });
   const visible = await ctx.db
     .select({ id: projects.id, title: projects.title })
     .from(projects)

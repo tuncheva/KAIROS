@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, beforeEach, it, expect, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 // The model is the one thing not run here: it answers with whatever plan the
 // test gives it, and everything after that is the real draft guard and apply.
@@ -19,7 +19,7 @@ import {
   type Harness,
 } from "./harness";
 import type { TRPCContext } from "~/server/api/trpc";
-import { agentProjectManagerDrafts, projects } from "~/server/db/schema";
+import { agentProjectManagerDrafts, projects, users } from "~/server/db/schema";
 import { a6ProjectManager } from "~/server/llm/orchestrator/a6ProjectManager";
 import { computePlanHash } from "~/server/llm/orchestrator/shared";
 import { ProjectManagerDraftSchema } from "~/server/llm/schemas/a6ProjectManagerSchemas";
@@ -90,6 +90,8 @@ describeIntegration("A6 project changes follow the project router", () => {
     await addMember(h.db, orgId, ownerId, "admin");
     // The contributor template: canEditProjects, but not canDeleteTasks.
     await addMember(h.db, orgId, memberId, "member");
+    // Both work in the organization: the agents read the workspace that is open.
+    await h.db.update(users).set({ activeOrganizationId: orgId }).where(inArray(users.id, [ownerId, memberId]));
   }, 180_000);
 
   beforeEach(async () => {
