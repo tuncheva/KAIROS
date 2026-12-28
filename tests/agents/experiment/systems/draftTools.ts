@@ -155,7 +155,7 @@ const NOTES_PARAMETERS = obj(
           content: str("create: the note's full content."),
           noteId: id("update/delete: the note."),
           nextContent: str("update: the note's full new content."),
-          requiresUnlocked: bool("update: true only when the note is locked and its unlocked content was provided."),
+          requiresUnlocked: bool("update: always false — locked notes cannot be changed here."),
           dangerous: bool("delete: must be true."),
           prompt: str("generateAndCreate: what to write."),
           title: str("generateAndCreate: the note's title."),
