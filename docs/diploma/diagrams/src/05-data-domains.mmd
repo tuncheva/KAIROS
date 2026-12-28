@@ -3,10 +3,11 @@ title: 59 таблици в 8 домейна
 ---
 %% Фигура 5 – Домейни в релационния модел (проверка: всички таблици точно веднъж)
 %% 59 таблици в src/server/db/schemas, групирани в осем домейна, както казва текстът.
-%% Числото в скоби е броят таблици в домейна; сумата е 59.
+%% Числото в скоби е броят таблици в домейна; сумата е 59. push_subscriptions е в Комуникация:
+%% отделен файл pushSubscriptions.ts до notifications (Web Push за известията), както в Таблица 3.3.
 flowchart LR
-  subgraph D1["Потребители и достъп (8)"]
-    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow<br>push_subscriptions"]
+  subgraph D1["Потребители и достъп (7)"]
+    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow"]
   end
   subgraph D2["Организации (6)"]
     d2["organizations · organization_members<br>organization_roles · organization_invites<br>organization_join_codes · invite_suppressions"]
@@ -20,8 +21,8 @@ flowchart LR
   subgraph D5["Събития (6)"]
     d5["event · event_rsvp · event_like<br>event_comment · event_save · event_cohost"]
   end
-  subgraph D6["Комуникация (6)"]
-    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications"]
+  subgraph D6["Комуникация (7)"]
+    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications<br>push_subscriptions"]
   end
   subgraph D7["ИИ слой (17)"]
     direction TB

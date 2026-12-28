@@ -30,7 +30,7 @@ flowchart LR
   guest(["👤 Гост"])
   member(["👤 Член на екипа"])
   admin(["👤 Администратор<br>на организацията"])
-  ai(["🤖 ИИ агенти<br>Mentor и специалистите"])
+  ai(["🤖 ИИ агенти<br>Ментор и специалистите"])
   sched(["⏱ Планировчик<br>по разписание"])
   subgraph K["Система KAIROS"]
     subgraph ACC["Достъп"]
@@ -123,7 +123,7 @@ flowchart LR
     direction TB
     l1["<b>Презентационен слой</b><br>Next.js 16 · React 19 · Tailwind CSS 4<br>GSAP · Chart.js · next-intl (2 езика: български и английски)"]
     l2["<b>Комуникационен слой</b><br>tRPC v11 (17 рутера) · TanStack Query<br>Next.js API Routes · Socket.IO (отделен сървър)"]
-    l3["<b>Бизнес логика и ИИ</b><br>Оркестратор · 6 разговорни агента: Mentor и 5 специализирани<br>цикъл с инструменти · RAG над документи · дълготрайна памет<br>4 планирани агента и потребителски графици · поправка на JSON · Zod схеми"]
+    l3["<b>Бизнес логика и ИИ</b><br>Оркестратор · 6 разговорни агента: Ментор и 5 специализирани<br>цикъл с инструменти · RAG над документи · дълготрайна памет<br>4 планирани агента и потребителски графици · поправка на JSON · Zod схеми"]
     l4["<b>Слой за данни</b><br>PostgreSQL (59 таблици, pgvector) · Drizzle ORM<br>50 миграции · Redis (по избор: лимити, pub/sub)"]
     l5["<b>Външни услуги</b><br>Езиков модел през OpenAI-съвместим интерфейс (по подразбиране Gemini) · OAuth 2.0 (Google, Microsoft)<br>Resend · Stripe · UploadThing · OpenStreetMap · Google Calendar · Web Push"]
     l1 <--> l2 <--> l3 <--> l4 <--> l5
@@ -149,10 +149,11 @@ title: 59 таблици в 8 домейна
 ---
 %% Фигура 5 – Домейни в релационния модел (проверка: всички таблици точно веднъж)
 %% 59 таблици в src/server/db/schemas, групирани в осем домейна, както казва текстът.
-%% Числото в скоби е броят таблици в домейна; сумата е 59.
+%% Числото в скоби е броят таблици в домейна; сумата е 59. push_subscriptions е в Комуникация:
+%% отделен файл pushSubscriptions.ts до notifications (Web Push за известията), както в Таблица 3.3.
 flowchart LR
-  subgraph D1["Потребители и достъп (8)"]
-    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow<br>push_subscriptions"]
+  subgraph D1["Потребители и достъп (7)"]
+    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow"]
   end
   subgraph D2["Организации (6)"]
     d2["organizations · organization_members<br>organization_roles · organization_invites<br>organization_join_codes · invite_suppressions"]
@@ -166,8 +167,8 @@ flowchart LR
   subgraph D5["Събития (6)"]
     d5["event · event_rsvp · event_like<br>event_comment · event_save · event_cohost"]
   end
-  subgraph D6["Комуникация (6)"]
-    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications"]
+  subgraph D6["Комуникация (7)"]
+    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications<br>push_subscriptions"]
   end
   subgraph D7["ИИ слой (17)"]
     direction TB
@@ -188,35 +189,35 @@ flowchart LR
 
 ```mermaid
 %% Фигура 6 – Архитектура на многоагентната система
-%% Имена: src/lib/agentNames.ts. Модел: src/server/llm/core/providers.ts (Gemini по подразбиране).
+%% Имена: agents.names.* в src/i18n/messages/bg.json (кирилица, както в текста). Модел: src/server/llm/core/providers.ts (Gemini по подразбиране).
 %% Таван на хода: src/server/llm/core/runBudget.ts. Делегиране: MAX_SUB_AGENTS в orchestrator/handoff.ts.
 flowchart TB
   user(["Потребител"])
   rl["Ограничител на заявките · дневен лимит според плана"]
   orch["Оркестратор · един сървърен ход<br>до 16 извиквания на модела и 150 s"]
-  mentor["Mentor · координатор, само чете<br>отговаря сам или делегира"]
+  mentor["Ментор · координатор, само чете<br>отговаря сам или делегира"]
   tools[("Инструменти за четене<br>с проверка на правата")]
   llm[["Езиков модел през OpenAI-съвместим интерфейс<br>по подразбиране Gemini: gemini-3.5-flash-lite,<br>резервен gemini-3.1-flash-lite"]]
   answer(["Отговор към потребителя"])
   subgraph SPEC["Пишещи агенти · без инструменти, получават контекстен пакет"]
     direction LR
-    od["Odysseus<br>задачи"]
-    mn["Mnemosyne<br>бележки"]
-    ir["Iris<br>събития"]
-    so["Solon<br>организация"]
-    da["Daedalus<br>проекти"]
+    od["Одисей<br>задачи"]
+    mn["Мнемозина<br>бележки"]
+    ir["Ирида<br>събития"]
+    so["Солон<br>организация"]
+    da["Дедал<br>проекти"]
   end
   plan["План (JSON), валидиран със Zod"]
   life["Чернова → потвърждение → прилагане → отмяна<br>отмяна: само задачи и бележки, до 10 минути"]
   subgraph SCH["По график, отделно от разговора"]
     direction LR
-    tick["Планировчик в WS сървъра<br>на всеки 5 минути"] --> agents4["Hemera · Argus · Nestor · Clio<br>потребителски графици · напомняния"] --> ntf(["Известие в приложението<br>и/или имейл"])
+    tick["Планировчик в WS сървъра<br>на всеки 5 минути"] --> agents4["Хемера · Аргус · Нестор · Клио<br>потребителски графици · напомняния"] --> ntf(["Известие в приложението<br>и/или имейл"])
   end
   user --> rl --> orch --> mentor
   mentor <--> tools
   mentor -->|"отговор"| answer
   mentor -->|"делегиране, до 3 агента паралелно"| SPEC
-  orch -.->|"агент, избран от потребителя<br>(без Mentor)"| SPEC
+  orch -.->|"агент, избран от потребителя<br>(без Ментор)"| SPEC
   SPEC --> plan --> life
   mentor -.- llm
   SPEC -.- llm
@@ -237,7 +238,7 @@ sequenceDiagram
   actor U as Потребител
   participant UI as Интерфейс
   participant S as Сървър /api/ai/chat
-  participant M as Mentor (модел)
+  participant M as Ментор (модел)
   participant DB as PostgreSQL
   participant A as Пишещи агенти (до 3, паралелно)
   U->>UI: съобщение
@@ -310,7 +311,7 @@ flowchart TB
   e --> st
   subgraph Q["Въпрос"]
     direction TB
-    q["Въпрос към Mentor"] --> t["Инструмент за търсене<br>проверка на достъпа"]
+    q["Въпрос към Ментор"] --> t["Инструмент за търсене<br>проверка на достъпа"]
     t --> v["Векторно търсене<br>косинусова близост"]
     t --> ft["Пълнотекстово търсене"]
     v --> rrf["Reciprocal Rank Fusion<br>k = 60"]
@@ -331,12 +332,12 @@ flowchart TB
   tick["Планировчик в WS сървъра<br>на всеки 5 минути"] --> ep["/api/internal/ai/run-schedules"]
   ep --> due["Графици, включени от потребителя<br>и наближили по час или среща"]
   due --> det["Детерминистично откриване<br>заявки към базата, без модел"]
-  det --> fnd[("ai_findings<br>с отпечатък, без повторения<br>Argus · Hemera")]
+  det --> fnd[("ai_findings<br>с отпечатък, без повторения<br>Аргус · Хемера")]
   det --> empty{"Има ли какво<br>да се съобщи?"}
   fnd --> empty
   empty -->|"не"| quiet["Нищо не се изпраща"]
   empty -->|"да"| lim{"Остава ли от дневния<br>системен лимит?"}
-  lim -->|"да"| llm["Моделът формулира текста<br>Hemera · Nestor · Clio"]
+  lim -->|"да"| llm["Моделът формулира текста<br>Хемера · Нестор · Клио"]
   lim -->|"не"| raw["Резервен текст<br>само от фактите"]
   llm --> ntf["Известие в приложението<br>и Web Push или имейл"]
   raw --> ntf
