@@ -90,6 +90,7 @@ import {
   EventsPublisherConfirmInputSchema,
   EventsPublisherApplyInputSchema,
 } from "~/server/llm/schemas/a4EventsPublisherSchemas";
+import { ClientHistorySchema } from "~/server/llm/schemas/clientHistory";
 import {
   checkRateLimit,
   checkSystemRateLimit,
@@ -190,15 +191,7 @@ export const agentRouter = createTRPCRouter({
             projectId: z.union([z.string(), z.number()]).optional(),
           })
           .optional(),
-        conversationHistory: z
-          .array(
-            z.object({
-              role: z.enum(["user", "assistant"]),
-              content: z.string(),
-            }),
-          )
-          .max(16)
-          .optional(),
+        conversationHistory: ClientHistorySchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -224,15 +217,7 @@ export const agentRouter = createTRPCRouter({
       z.object({
         projectId: z.number().optional(),
         message: z.string().min(1).max(20_000),
-        conversationHistory: z
-          .array(
-            z.object({
-              role: z.enum(["user", "assistant"]),
-              content: z.string(),
-            }),
-          )
-          .max(16)
-          .optional(),
+        conversationHistory: ClientHistorySchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
