@@ -31,7 +31,12 @@ import {
   type ToolLoopOptions,
   type ToolLoopResult,
 } from "~/server/llm/core/toolLoop";
-import type { ToolDefinition } from "~/server/llm/core/modelClient";
+import {
+  LlmNotConfiguredError,
+  TruncatedResponseError,
+  type ToolDefinition,
+} from "~/server/llm/core/modelClient";
+import { RunBudgetExceededError } from "~/server/llm/core/runBudget";
 import { A1_READ_TOOLS } from "~/server/llm/tools/a1/readTools";
 import { toolDefinitionsFor } from "~/server/llm/tools/a1/toolDefinitions";
 
@@ -287,6 +292,22 @@ export const a1Concierge = {
         };
       }
     } catch (err) {
+      // Not every failure is "temporarily unavailable, try again". These are
+      // thrown on so the caller can say what happened: a client that went
+      // away (nobody to answer, and a fallback would be stored as a reply),
+      // the run's own ceiling (ADR-0011's message), an answer cut off even
+      // after the tool loop's retry, and a server without AI configured,
+      // where "try again" can never work.
+      if (input.signal?.aborted) {
+        throw input.signal.reason instanceof Error ? input.signal.reason : err;
+      }
+      if (
+        err instanceof RunBudgetExceededError ||
+        err instanceof TruncatedResponseError ||
+        err instanceof LlmNotConfiguredError
+      ) {
+        throw err;
+      }
       log.error("LLM call failed", { agentId: input.agentId, err });
       outputJson = buildFallbackResponse(
         input,
