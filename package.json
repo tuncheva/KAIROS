@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "bootstrap": "node scripts/setup.mjs",
     "build": "next build",
     "check": "pnpm run lint && tsc --noEmit && tsx scripts/check-theme.ts && tsx scripts/fix-migration-journal.ts",
     "check:theme": "tsx scripts/check-theme.ts",
@@ -24,8 +25,8 @@
     "lint:fix": "eslint . --fix",
     "llm:effort": "dotenv -e .env -- tsx scripts/effort-probe.ts",
     "llm:probe": "dotenv -e .env -- tsx scripts/llm-probe.ts",
-    "preview": "next build && node --import tsx server.ts",
-    "start": "node --import tsx server.ts",
+    "preview": "next build && node --disable-warning=ExperimentalWarning server.ts --prod",
+    "start": "node --disable-warning=ExperimentalWarning server.ts --prod",
     "stripe:cli": "dotenv -e .env -- node scripts/stripe-cli.mjs",
     "stripe:listen": "dotenv -e .env -- node scripts/stripe-listen.mjs",
     "stripe:prices": "dotenv -e .env -- tsx scripts/stripe-prices.ts",
@@ -119,9 +120,26 @@
     "initVersion": "7.40.0"
   },
   "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.18"
+  },
   "overrides": {
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "argon2"
+    ],
+    "ignoredBuiltDependencies": [
+      "@parcel/watcher",
+      "@swc/core",
+      "esbuild",
+      "msgpackr-extract",
+      "sharp",
+      "simple-git-hooks",
+      "unrs-resolver"
+    ]
   },
   "simple-git-hooks": {
     "pre-push": "pnpm typecheck && pnpm test"

@@ -5,48 +5,72 @@
  * Everything goes through the real tRPC procedures where one exists, so the data
  * obeys the same rules as data a person would create: memberships carry the
  * role's permission flags, a locked note is encrypted with its PIN, and an event
- * is validated like any other. Only what has no procedure (task comments, a
- * stored AI conversation, the indexed demo document) is inserted directly.
+ * is validated like any other. Only what has no procedure (task comments, the
+ * indexed demo document) is inserted directly.
  *
  * All names and content are invented. Every account's password is
  * {@link DEMO_PASSWORD}; the locked note's PIN is {@link DEMO_NOTE_PIN}.
+ *
+ * Деси's daily brief and risk radar are switched on, and the radar's detection
+ * has run once, so the dashboard shows findings from the first sign-in. Nothing
+ * here calls a language model, and no AI conversation is stored: a reply
+ * written into the seed would look like the assistant's output without being
+ * it. The assistant screen starts empty until a provider key is configured.
  *
  *   pnpm db:seed            # refuses if the demo accounts already exist
  *   pnpm db:seed --reset    # deletes the demo accounts (and what they own) first
  *
  * It refuses to run with NODE_ENV=production, or against a database that is not
- * on this machine, unless --allow-remote is passed.
+ * on this machine, unless --allow-remote is passed. `seedDemo` is exported for
+ * the integration test; the command line runs only when this file is executed.
  */
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import argon2 from "argon2";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { appRouter } from "~/server/api/root";
 import { createCallerFactory, type TRPCContext } from "~/server/api/trpc";
 import { db } from "~/server/db";
 import {
-  aiConversations,
-  aiMessages,
   documentChunks,
   documents,
   events,
   organizations,
   taskComments,
+  tasks,
   users,
 } from "~/server/db/schema";
 import { chunkDocument } from "~/server/llm/documents/chunker";
 import { extractTextFromPdf } from "~/server/llm/pdf/pdfExtractor";
+import { detectFindings, persistFindings } from "~/server/llm/scheduled/riskRadar";
 
 export const DEMO_PASSWORD = "KairosDemo2026!";
 export const DEMO_NOTE_PIN = "2027";
 const DEMO_DOMAIN = "demo.kairos.local";
 
-const args = new Set(process.argv.slice(2));
+export interface SeedOptions {
+  /** Delete the demo accounts, and what they own, first (`--reset`). */
+  reset?: boolean;
+  /** Allow a database that is not on this machine (`--allow-remote`). */
+  allowRemote?: boolean;
+  log?: (line: string) => void;
+}
 
-function assertSafeTarget(): void {
+export type SeedResult =
+  | { created: false }
+  | {
+      created: true;
+      organizationId: number;
+      userIds: Record<DemoUser["key"], string>;
+      /** Findings the first radar pass stored for Деси. */
+      findings: number;
+    };
+
+function assertSafeTarget(allowRemote: boolean): void {
   if (process.env.NODE_ENV === "production") {
     throw new Error("Refusing to seed demo data with NODE_ENV=production.");
   }
@@ -54,7 +78,7 @@ function assertSafeTarget(): void {
   if (!url) throw new Error("DATABASE_URL is not set. Copy .env.example to .env first.");
   const host = new URL(url).hostname;
   const local = ["localhost", "127.0.0.1", "::1", "[::1]", "db", "postgres"];
-  if (!local.includes(host) && !args.has("--allow-remote")) {
+  if (!local.includes(host) && !allowRemote) {
     throw new Error(
       `DATABASE_URL points at ${host}, not this machine. Pass --allow-remote if that is really where the demo belongs.`,
     );
@@ -69,13 +93,26 @@ function must<T>(value: T | undefined | null, what: string): T {
   return value;
 }
 
-/** A tRPC caller acting as `userId`, the way a signed-in browser would. */
-function as(userId: string) {
-  return createCaller({
+/**
+ * Each demo person's client address: their own, as each would sign in from their
+ * own machine. Shared, the whole demo counted as one client against the per-IP
+ * limits — five organisation joins in 15 minutes — and a second `--reset` within
+ * that window stopped half-way wherever the limits outlive the process (Redis).
+ */
+const clientIps = new Map<string, string>();
+
+/** The context a signed-in browser request as `userId` gets. */
+function contextFor(userId: string): TRPCContext {
+  return {
     db,
     session: { user: { id: userId }, expires: "2099-01-01T00:00:00.000Z" },
-    headers: new Headers({ "x-forwarded-for": "127.0.0.1" }),
-  } as unknown as TRPCContext);
+    headers: new Headers({ "x-forwarded-for": clientIps.get(userId) ?? "127.0.0.1" }),
+  } as unknown as TRPCContext;
+}
+
+/** A tRPC caller acting as `userId`, the way a signed-in browser would. */
+function as(userId: string) {
+  return createCaller(contextFor(userId));
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -85,6 +122,19 @@ function daysFromNow(n: number, hour = 12): Date {
   d.setHours(hour, 0, 0, 0);
   return d;
 }
+
+/**
+ * When each completed demo task was finished, in days before today.
+ *
+ * `task.create` stores a task created as completed without `completedAt` (only
+ * a status change sets it). The radar reads that as "nothing finished lately",
+ * so every demo project came out stalled. Chosen to agree with the due dates.
+ */
+const COMPLETED_DAYS_AGO: Record<string, number> = {
+  "Наем на павилиона и техниката": 11,
+  "План при лошо време": 2,
+  "Избор на хостинг": 7,
+};
 
 interface DemoUser {
   key: "desi" | "ivan" | "elena" | "petar" | "maria";
@@ -101,7 +151,7 @@ const PEOPLE: DemoUser[] = [
   { key: "maria", name: "Мария Димитрова", email: `maria@${DEMO_DOMAIN}` },
 ];
 
-async function reset(): Promise<void> {
+async function reset(log: (line: string) => void): Promise<void> {
   const emails = PEOPLE.map((p) => p.email);
   const existing = await db
     .select({ id: users.id })
@@ -112,7 +162,7 @@ async function reset(): Promise<void> {
   // Organisations first: their projects, tasks and memberships hang off them.
   await db.delete(organizations).where(inArray(organizations.createdById, ids));
   await db.delete(users).where(inArray(users.id, ids));
-  console.log(`  removed ${ids.length} demo accounts and what they owned`);
+  log(`  removed ${ids.length} demo accounts and what they owned`);
 }
 
 async function createUsers(): Promise<Record<DemoUser["key"], string>> {
@@ -123,7 +173,7 @@ async function createUsers(): Promise<Record<DemoUser["key"], string>> {
     parallelism: 4,
   });
   const ids = {} as Record<DemoUser["key"], string>;
-  for (const person of PEOPLE) {
+  for (const [index, person] of PEOPLE.entries()) {
     const [row] = await db
       .insert(users)
       .values({
@@ -138,6 +188,7 @@ async function createUsers(): Promise<Record<DemoUser["key"], string>> {
       })
       .returning({ id: users.id });
     ids[person.key] = row!.id;
+    clientIps.set(row!.id, `127.0.0.${String(index + 1)}`);
   }
   return ids;
 }
@@ -185,21 +236,22 @@ async function indexDemoDocument(input: {
   return chunks.length;
 }
 
-async function main(): Promise<void> {
-  assertSafeTarget();
+export async function seedDemo(options: SeedOptions = {}): Promise<SeedResult> {
+  const log = options.log ?? ((line: string) => console.log(line));
+  assertSafeTarget(options.allowRemote ?? false);
 
-  if (args.has("--reset")) await reset();
+  if (options.reset) await reset(log);
 
   const taken = await db
     .select({ id: users.id })
     .from(users)
     .where(eq(users.email, PEOPLE[0]!.email));
   if (taken.length) {
-    console.log("Demo accounts already exist. Run with --reset to recreate them.");
-    return;
+    log("Demo accounts already exist. Run with --reset to recreate them.");
+    return { created: false };
   }
 
-  console.log("Seeding the KAIROS demo workspace…");
+  log("Seeding the KAIROS demo workspace…");
   const id = await createUsers();
   const desi = as(id.desi);
 
@@ -215,7 +267,7 @@ async function main(): Promise<void> {
     userId: id.petar,
     role: "mentor",
   });
-  console.log(`  organisation #${org.id}, join code ${org.accessCode}`);
+  log(`  organisation #${org.id}, join code ${org.accessCode}`);
 
   // --- Projects and tasks --------------------------------------------------
   const festival = must(await desi.project.create({
@@ -242,9 +294,11 @@ async function main(): Promise<void> {
     { title: "План при лошо време", description: "Преместване на програмата в залата на читалището.", priority: "low", status: "completed", assignedToId: id.ivan, dueDate: daysFromNow(-1) },
   ];
   const created: { id: number; title: string }[] = [];
+  const completed: { id: number; title: string; by: string }[] = [];
   for (const t of festivalTasks) {
     const task = must(await desi.task.create({ projectId: festival.id, ...t }), "task");
     created.push({ id: task.id, title: t.title });
+    if (t.status === "completed") completed.push({ id: task.id, title: t.title, by: t.assignedToId ?? id.desi });
   }
 
   const appTasks: Omit<NewTask, "projectId">[] = [
@@ -253,7 +307,16 @@ async function main(): Promise<void> {
     { title: "Списък със смените за координатора", priority: "medium", status: "pending", assignedToId: id.elena, dueDate: daysFromNow(18) },
     { title: "Избор на хостинг", priority: "low", status: "completed", assignedToId: id.desi, dueDate: daysFromNow(-6) },
   ];
-  for (const t of appTasks) await desi.task.create({ projectId: app.id, ...t });
+  for (const t of appTasks) {
+    const task = must(await desi.task.create({ projectId: app.id, ...t }), "task");
+    if (t.status === "completed") completed.push({ id: task.id, title: t.title, by: t.assignedToId ?? id.desi });
+  }
+  for (const task of completed) {
+    await db
+      .update(tasks)
+      .set({ completedAt: daysFromNow(-(COMPLETED_DAYS_AGO[task.title] ?? 1)), completedById: task.by })
+      .where(and(eq(tasks.id, task.id), eq(tasks.status, "completed")));
+  }
 
   const speakers = created.find((t) => t.title.startsWith("Потвърждение"))!;
   const robots = created.find((t) => t.title.startsWith("Регистрация"))!;
@@ -262,7 +325,7 @@ async function main(): Promise<void> {
     { taskId: speakers.id, createdById: id.ivan, content: "Д-р Колева потвърди по телефона, чакаме имейл." },
     { taskId: robots.id, createdById: id.ivan, content: "Блокирано: формата чака одобрение на правилата от журито." },
   ]);
-  console.log(`  2 projects, ${festivalTasks.length + appTasks.length} tasks`);
+  log(`  2 projects, ${festivalTasks.length + appTasks.length} tasks`);
 
   // --- Notes ---------------------------------------------------------------
   const meetings = await desi.note.createNotebook({ name: "Срещи", description: "Бележки от срещите на екипа" });
@@ -296,7 +359,7 @@ async function main(): Promise<void> {
     title: "Списък за пазаруване",
     content: "Батерии AA, тиксо, маркери, кабел удължител 10 м.",
   });
-  console.log("  notes and notebooks (one locked)");
+  log("  notes and notebooks (one locked)");
 
   // --- Events --------------------------------------------------------------
   const eventSpecs = [
@@ -361,7 +424,7 @@ async function main(): Promise<void> {
   await as(id.maria).event.toggleLike({ eventId: festivalEvent });
   await as(id.maria).event.addComment({ eventId: festivalEvent, text: "Може ли да доведа и по-малкия си брат? Той е в 5. клас." });
   await desi.event.addComment({ eventId: festivalEvent, text: "Разбира се, входът е свободен за всички възрасти." });
-  console.log(`  ${eventIds.length} events with RSVPs, likes and comments`);
+  log(`  ${eventIds.length} events with RSVPs, likes and comments`);
 
   // --- Chat ----------------------------------------------------------------
   const { conversationId: projectChat } = await desi.chat.getOrCreateProjectConversation({
@@ -372,39 +435,50 @@ async function main(): Promise<void> {
   await as(id.ivan).chat.sendMessage({ conversationId: projectChat, body: "Да, договорът е подписан. Пращам го довечера." });
   const { conversationId: direct } = await as(id.elena).chat.getOrCreateDirectConversation({ otherUserId: id.desi });
   await as(id.elena).chat.sendMessage({ conversationId: direct, body: "Готов е първият вариант на плаката, ще го видиш ли?" });
-  console.log("  chat messages");
+  log("  chat messages");
 
   // --- Document for search -------------------------------------------------
   const chunkCount = await indexDemoDocument({ userId: id.desi, projectId: festival.id });
-  console.log(`  demo document indexed (${chunkCount} passages, keyword search; embeddings follow when a model is configured)`);
+  log(`  demo document indexed (${chunkCount} passages, keyword search; embeddings follow when a model is configured)`);
 
-  // --- A stored AI conversation, so the assistant screen is not empty ------
-  const conversationId = `demo-${id.desi.slice(0, 8)}`;
-  await db.insert(aiConversations).values({
-    id: conversationId,
-    userId: id.desi,
-    projectId: festival.id,
-    title: "Какво остава за фестивала",
-  });
-  await db.insert(aiMessages).values([
-    { conversationId, role: "user", content: "Кои задачи по фестивала са просрочени?" },
-    {
-      conversationId,
-      role: "assistant",
-      agentId: "workspace_concierge",
-      content:
-        "Просрочена е една задача: „Потвърждение на лекторите“ (срок преди 3 дни, отговорник Деси Петрова, в процес). „Регистрация на отборите по роботика“ е блокирана и срокът ѝ е след 5 дни.",
-    },
-  ]);
+  // --- Scheduled agents ----------------------------------------------------
+  // Деси's morning brief and risk radar, at 7:00 like the defaults. The
+  // scheduler in the ws-server (`pnpm ws:dev`) checks every five minutes and
+  // runs a schedule once a day, from that hour on.
+  await desi.agent.setSchedule({ kind: "daily_brief", enabled: true, hourLocal: 7 });
+  await desi.agent.setSchedule({ kind: "risk_radar", enabled: true, hourLocal: 7 });
+  // One radar pass now, so the dashboard has findings before the first
+  // scheduled run. Only the detection: SQL over the tasks above, the part of a
+  // scheduled run that needs no model. Later runs skip what is stored here.
+  const { findings } = await detectFindings(contextFor(id.desi), id.desi);
+  await persistFindings(contextFor(id.desi), id.desi, findings);
+  log(`  daily brief and risk radar on for Деси; the radar found ${findings.length} thing(s)`);
 
-  console.log("\nDone. Sign in at http://localhost:3000 with:");
-  for (const p of PEOPLE) console.log(`  ${p.email}  /  ${DEMO_PASSWORD}`);
-  console.log(`Locked note PIN: ${DEMO_NOTE_PIN}`);
+  log("\nDone. Sign in at http://localhost:3000 with:");
+  for (const p of PEOPLE) log(`  ${p.email}  /  ${DEMO_PASSWORD}`);
+  log(`Locked note PIN: ${DEMO_NOTE_PIN}`);
+
+  return { created: true, organizationId: org.id, userIds: id, findings: findings.length };
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((err: unknown) => {
-    console.error(err);
-    process.exit(1);
-  });
+/** Run as a script (`pnpm db:seed`); imported by the integration test, it only exports. */
+function invokedDirectly(): boolean {
+  const script = process.argv[1];
+  if (!script) return false;
+  try {
+    return fs.realpathSync(script) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
+  const args = new Set(process.argv.slice(2));
+  seedDemo({ reset: args.has("--reset"), allowRemote: args.has("--allow-remote") })
+    // Exit explicitly: the database client and the app's timers keep the loop alive.
+    .then(() => process.exit(0))
+    .catch((err: unknown) => {
+      console.error(err);
+      process.exit(1);
+    });
+}

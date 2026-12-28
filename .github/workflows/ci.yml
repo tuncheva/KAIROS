@@ -1,6 +1,6 @@
 # CI for every push to `development`, and for every PR into `development` or `main`.
 #
-# Five jobs run in parallel so a failure names its cause at a glance:
+# Seven jobs run in parallel so a failure names its cause at a glance:
 #
 #   checks       lint, typecheck, theme tokens, migration journal
 #   unit         the default vitest suite (jsdom)
@@ -8,6 +8,13 @@
 #   thesis-harness  tests for the Python thesis documentation harness
 #   build        `next build`, which catches what tsc does not (RSC boundaries,
 #                route config, missing modules in the server bundle)
+#   smoke        a fresh clone set up the way the README says (`pnpm bootstrap`),
+#                then the production server, asked for pages without a session
+#   setup-check  `pnpm bootstrap --check` on Windows and macOS: Node, the
+#                install and argon2's native binary on the other platforms
+#
+# Every job that needs Postgres uses PostgreSQL 16 with pgvector, the version the
+# project is developed and documented on, and the one docker-compose.yml runs.
 #
 # Nothing here needs a secret. The app's env schema is skipped where no real
 # environment is needed, and the integration job gets dummy values plus its own
@@ -91,7 +98,7 @@ jobs:
     services:
       postgres:
         # pgvector ships `vector` and `halfvec`, which migrations 0044 and 0049 need.
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -166,3 +173,76 @@ jobs:
 
       - name: next build
         run: pnpm build
+
+  # The path a new contributor takes, end to end: install, `pnpm bootstrap`
+  # (.env with generated secrets, migrations, search indexes, db:verify, demo
+  # seed), production build, `pnpm start`, then the requests a signed-out
+  # visitor makes (scripts/setup-smoke.mjs). No other job starts the app, so a
+  # page that answers 500 without a session passed every check before this.
+  smoke:
+    name: Fresh clone → bootstrap → production smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        # The credentials docker-compose.yml uses, so bootstrap's default
+        # DATABASE_URL points here without any configuration.
+        env:
+          POSTGRES_USER: kairos
+          POSTGRES_PASSWORD: kairos
+          POSTGRES_DB: kairos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kairos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The app's env schema is validated here: bootstrap's .env must satisfy it.
+      SKIP_ENV_VALIDATION: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: pnpm bootstrap (no Docker; the service above is the database)
+        run: pnpm bootstrap --yes --no-docker
+
+      - name: next build
+        run: pnpm build
+
+      - name: Start the production server and probe it
+        run: |
+          pnpm start > server.log 2>&1 &
+          node scripts/setup-smoke.mjs http://localhost:3000 --log=server.log
+
+      - name: Server log
+        if: always()
+        run: cat server.log || true
+
+  setup-check:
+    name: Setup preflight (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Writes nothing. There is no database on these runners, so the database
+      # part only reports what it cannot reach.
+      - name: pnpm bootstrap --check
+        run: pnpm bootstrap --check

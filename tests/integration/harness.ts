@@ -14,16 +14,27 @@
  * Each run creates a throwaway schema on the configured database, applies the
  * migrations into it with every `"public".` reference rewritten to the scratch
  * schema, and points the connection's `search_path` at it. Nothing in `public` is
- * read or written, so this is safe to run against the same instance that holds real
- * data — which is what makes it usable without Docker or a separate service.
+ * read or written, and the schema is dropped in teardown even when a test throws.
  *
  * The schema name includes the process id so parallel vitest workers cannot
- * collide, and it is dropped in teardown even when a test throws.
+ * collide.
+ *
+ * ## Which database
+ *
+ * `TEST_DATABASE_URL`, else `DATABASE_URL`. It has to be a database where pgvector
+ * is not installed in any other schema: the migrations install it inside the
+ * scratch schema, and a copy elsewhere hides its types from them. A migrated
+ * development database has it in `public`, so `.env`'s `DATABASE_URL` is the wrong
+ * target; `pnpm bootstrap` writes `TEST_DATABASE_URL` for `kairos_test` on the same
+ * server (Docker Compose creates it), and `createHarness` refuses a database that
+ * does not qualify with a message that says why, instead of failing in migration
+ * 0044 with "type halfvec does not exist". `CREATE EXTENSION vector` also needs a
+ * superuser role, as the Compose and CI databases have.
  *
  * ## Skipping
  *
- * `describeIntegration` becomes `describe.skip` when `DATABASE_URL` is absent, so
- * a checkout with no database still runs the rest of the suite green rather than
+ * `describeIntegration` becomes `describe.skip` when neither URL is set, so a
+ * checkout with no database still runs the rest of the suite green rather than
  * erroring. That is a deliberate trade-off: CI without a database silently covers
  * less. `pnpm test:integration` exists to run these explicitly.
  */
@@ -43,7 +54,14 @@ import { setHarnessDb } from "./harness-db";
 
 const MIGRATIONS_DIR = path.resolve(process.cwd(), "src/server/db/migrations");
 
-export const INTEGRATION_DB_URL = process.env.DATABASE_URL;
+/** The database the suite runs against: `TEST_DATABASE_URL`, else `DATABASE_URL`. */
+export function integrationDatabaseUrl(env: Record<string, string | undefined> = process.env): string | undefined {
+  const test = env.TEST_DATABASE_URL?.trim();
+  if (test) return test;
+  return env.DATABASE_URL?.trim() ? env.DATABASE_URL : undefined;
+}
+
+export const INTEGRATION_DB_URL = integrationDatabaseUrl();
 export const hasDatabase = Boolean(INTEGRATION_DB_URL);
 
 /**
@@ -54,6 +72,8 @@ export const describeIntegration = hasDatabase ? describe : describe.skip;
 
 export interface Harness {
   db: TRPCContext["db"];
+  /** The scratch schema the migrations were applied to; dropped by `cleanup`. */
+  schema: string;
   /** Build a caller as a given user, or anonymously when `userId` is null. */
   caller: (userId: string | null) => ReturnType<typeof createCaller>;
   cleanup: () => Promise<void>;
@@ -64,6 +84,28 @@ const createCaller = createCallerFactory(appRouter);
 /** Session-mode connection: the pooler's transaction mode cannot hold a search_path. */
 function sessionUrl(url: string): string {
   return url.replace(":6543/", ":5432/").replace("?pgbouncer=true", "");
+}
+
+/**
+ * The migrations run `CREATE EXTENSION IF NOT EXISTS vector` with only the scratch
+ * schema on the search_path, which installs pgvector there. If the database already
+ * has it in another schema the statement does nothing, `halfvec` resolves nowhere,
+ * and a later migration fails with an error that does not name the cause.
+ */
+async function assertVectorAvailable(sql: postgres.Sql, scratch: string): Promise<void> {
+  const [row] = await sql<{ schema: string; database: string }[]>`
+    SELECT n.nspname AS schema, current_database() AS database
+    FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'vector'`;
+  if (!row || row.schema === scratch) return;
+
+  const fix = row.schema.startsWith("kairos_test_")
+    ? `That schema was left by an interrupted run; drop it: DROP SCHEMA "${row.schema}" CASCADE;`
+    : "Point TEST_DATABASE_URL at a separate, empty database (pnpm bootstrap creates kairos_test).";
+  throw new Error(
+    `pgvector is already installed in schema "${row.schema}" of database "${row.database}", ` +
+      `so the scratch schema cannot see its types and the migrations would fail. ${fix}`,
+  );
 }
 
 function migrationStatements(scratch: string): { tag: string; statements: string[] }[] {
@@ -95,7 +137,7 @@ function migrationStatements(scratch: string): { tag: string; statements: string
  */
 export async function createHarness(label: string): Promise<Harness> {
   if (!INTEGRATION_DB_URL) {
-    throw new Error("createHarness called without DATABASE_URL");
+    throw new Error("createHarness called without TEST_DATABASE_URL or DATABASE_URL");
   }
 
   const scratch = `kairos_test_${label}_${process.pid}`;
@@ -105,14 +147,23 @@ export async function createHarness(label: string): Promise<Harness> {
     onnotice: () => undefined,
   });
 
-  await sql.unsafe(`DROP SCHEMA IF EXISTS "${scratch}" CASCADE`);
-  await sql.unsafe(`CREATE SCHEMA "${scratch}"`);
+  try {
+    await sql.unsafe(`DROP SCHEMA IF EXISTS "${scratch}" CASCADE`);
+    await assertVectorAvailable(sql, scratch);
+    await sql.unsafe(`CREATE SCHEMA "${scratch}"`);
 
-  for (const { statements } of migrationStatements(scratch)) {
-    await sql.begin(async (tx) => {
-      await tx.unsafe(`SET LOCAL search_path TO "${scratch}"`);
-      for (const statement of statements) await tx.unsafe(statement);
-    });
+    for (const { statements } of migrationStatements(scratch)) {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL search_path TO "${scratch}"`);
+        for (const statement of statements) await tx.unsafe(statement);
+      });
+    }
+  } catch (err) {
+    // The caller never gets a `cleanup` for a harness that failed to build, and a
+    // half-migrated schema holding pgvector would fail every later run.
+    await sql.unsafe(`DROP SCHEMA IF EXISTS "${scratch}" CASCADE`).catch(() => undefined);
+    await sql.end({ timeout: 5 });
+    throw err;
   }
 
   // A second connection whose search_path is pinned for every query, so the
@@ -130,6 +181,7 @@ export async function createHarness(label: string): Promise<Harness> {
 
   return {
     db,
+    schema: scratch,
     caller: (userId: string | null) =>
       createCaller({
         db,

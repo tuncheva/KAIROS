@@ -15,13 +15,21 @@
  *          because dev keeps every compiled route in one process, and a dev
  *          server near the default ~4 GB limit stalled and then died.
  *          pnpm ws:dev                (WS server — separate terminal)
- *   prod:  node --import tsx server.ts
+ *   prod:  pnpm build && pnpm start   (node server.ts --prod)
+ *          `--prod` serves the production build whatever NODE_ENV says. pnpm
+ *          sets no NODE_ENV and `.env` is read by Next only after the mode is
+ *          chosen, so without the flag `pnpm start` used to run the dev
+ *          server; and `NODE_ENV=production cmd` does not work in Windows
+ *          shells. NODE_ENV=production on its own still selects production.
  */
 
 import { createServer } from "node:http";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import next from "next";
 
+const prodFlag = process.argv.includes("--prod");
+// React and Next read NODE_ENV too, so production mode has to say so.
+if (prodFlag) (process.env as Record<string, string>).NODE_ENV = "production";
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME ?? "localhost";
 const port = parseInt(process.env.PORT ?? "3000", 10);
@@ -43,7 +51,7 @@ app
     });
 
     httpServer.listen(port, () => {
-      console.log(`> Ready on http://${hostname}:${port}`);
+      console.log(`> Ready on http://${hostname}:${port} (${dev ? "development" : "production"})`);
     });
 
     // Dev only: say so when the process itself is the bottleneck. A request
