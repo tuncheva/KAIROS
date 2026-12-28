@@ -91,6 +91,8 @@ function makeDb(draft: DraftRow | null) {
         return Promise.resolve();
       },
     }),
+    // Apply runs in a transaction; this fake has no rollback to model.
+    transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
   };
 
   return { db, state };
