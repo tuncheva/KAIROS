@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import type * as NextIntl from "next-intl";
 
 // The test setup mocks next-intl; this file needs the real formatter.
-const { createTranslator } = await vi.importActual<typeof import("next-intl")>("next-intl");
+const { createTranslator } = await vi.importActual<typeof NextIntl>("next-intl");
 
 import bg from "~/i18n/messages/bg.json";
 import en from "~/i18n/messages/en.json";

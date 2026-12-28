@@ -97,6 +97,13 @@ const DETAIL = {
   createdById: "me",
   createdBy: { id: "me", name: "Теодора", email: "me@kairos.dev", image: null },
   userHasWriteAccess: true,
+  // The task controls follow the task flags the server reports.
+  userCanEditTasks: true,
+  userCanCreateTasks: true,
+  assignees: [
+    { id: "me", name: "Теодора", email: "me@kairos.dev", image: null },
+    { id: "u1", name: "Мартин", email: "m@kairos.dev", image: null },
+  ],
   collaborators: [
     {
       collaboratorId: "u1",
