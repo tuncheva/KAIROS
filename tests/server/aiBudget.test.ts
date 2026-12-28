@@ -8,6 +8,7 @@ const {
   checkSystemRateLimit,
   recordExtraAiCall,
   settleTurnCalls,
+  withSettledAiCalls,
   withSystemAiBudget,
 } = await import("~/server/security/rateLimit");
 const { withUsageMeter, recordModelCall } = await import("~/server/llm/core/usageMeter");
@@ -55,6 +56,27 @@ describe("AI budget accounting", () => {
     expect(usage.paidExtraCalls).toBe(1);
     expect(await settleTurnCalls(userId, usage, 1)).toBe(0);
     expect((await checkRateLimit(userId, 50)).remaining).toBe(49);
+  });
+
+  it("settles a tRPC request's uncounted calls, also when it fails", async () => {
+    // A draft procedure whose sub-agent made three calls paid only the door.
+    const userId = freshUser();
+    await withSettledAiCalls(userId, async () => {
+      recordModelCall(call());
+      recordModelCall(call());
+      recordModelCall(call());
+    });
+    expect((await checkRateLimit(userId, 50)).remaining).toBe(48);
+
+    const failing = freshUser();
+    await expect(
+      withSettledAiCalls(failing, async () => {
+        recordModelCall(call());
+        recordModelCall(call());
+        throw new Error("plan did not parse");
+      }),
+    ).rejects.toThrow("plan did not parse");
+    expect((await checkRateLimit(failing, 50)).remaining).toBe(49);
   });
 
   it("charges nothing for a turn that made no call", async () => {

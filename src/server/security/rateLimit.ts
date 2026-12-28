@@ -17,7 +17,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { TRPCError } from "@trpc/server";
 
 import { env } from "~/env";
-import { notePaidExtraCall, type TurnUsage } from "~/server/llm/core/usageMeter";
+import {
+  UsageMeter,
+  notePaidExtraCall,
+  type TurnUsage,
+} from "~/server/llm/core/usageMeter";
 import { readWindow, recordHit } from "~/server/security/slidingWindow";
 
 // ---------------------------------------------------------------------------
@@ -163,6 +167,31 @@ export async function settleTurnCalls(
     await recordHit(extraCallKey(userId), WINDOW_MS, Date.now());
   }
   return Math.max(0, unpaid);
+}
+
+/**
+ * Run one AI request that already paid one call at the door, and charge
+ * whatever else it made once it is over — failed or not.
+ *
+ * The chat route settles its turns this way; the tRPC procedures that call a
+ * model (a sub-agent draft, `a3.generate`, a Projects-page turn with
+ * handoffs) paid only the door, so each sub-agent's own call and every call
+ * nobody charged on the way went uncounted.
+ */
+export async function withSettledAiCalls<T>(
+  userId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const meter = new UsageMeter();
+  try {
+    return await meter.run(fn);
+  } finally {
+    try {
+      await settleTurnCalls(userId, meter.usage(), 1);
+    } catch {
+      // The limiter's store is down; the request itself is already answered.
+    }
+  }
 }
 
 const budgetScope = new AsyncLocalStorage<"system">();

@@ -94,6 +94,7 @@ import {
   checkRateLimit,
   checkSystemRateLimit,
   consumeRateLimit,
+  withSettledAiCalls,
 } from "~/server/security/rateLimit";
 
 /**
@@ -106,7 +107,9 @@ const rateLimitedProcedure = protectedProcedure.use(async ({ ctx, next }) => {
     ctx.session.user.id,
     (await entitlementsFor(ctx)).aiRequestsPerDay,
   );
-  return next();
+  // ADR-0010: the door pays for one call; every other model call the procedure
+  // makes (sub-agents, JSON repairs nobody charged) is settled after it.
+  return withSettledAiCalls(ctx.session.user.id, () => next());
 });
 
 /**
