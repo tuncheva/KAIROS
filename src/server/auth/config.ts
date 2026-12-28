@@ -605,6 +605,19 @@ export const authConfig = {
           return false;
         }
 
+        // No row yet, and nothing proves the address: refuse rather than create
+        // one. A new account would carry an address its holder never showed to
+        // be theirs, and invites, note shares and collaborator lookups all go by
+        // address — a tenant admin could pre-empt a person who has been invited
+        // but has not signed up yet. They can register with a password instead,
+        // which confirms the address by email.
+        if (!linkedAlready && !existingByEmail && !emailProven) {
+          log.warn("refused OAuth sign-up without a proven address", {
+            provider: account?.provider,
+          });
+          return false;
+        }
+
         if (!linkedAlready && existingByEmail && !existingByEmail.emailVerified) {
           // The row exists but was never confirmed. Refusing outright was a dead
           // end for the ordinary case that produces it: someone signs up with a
