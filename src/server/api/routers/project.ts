@@ -20,6 +20,7 @@ import {
   notifyProjectLifecycle,
 } from "~/server/notifications/workNotices";
 import { createLogger } from "~/server/logger";
+import { listAssignees } from "~/server/api/assignees";
 
 const log = createLogger("project");
 
@@ -571,11 +572,15 @@ export const projectRouter = createTRPCRouter({
        * and called `adminDiscard`, so every write collaborator was shown a
        * button the server refused.
        */
-      const canDeleteTasks = await projectPermissionAllows(
-        ctx,
-        input.id,
-        "canDeleteTasks",
-      ).catch(() => false);
+      const [canDeleteTasks, canEditProjects, canAssignTasks, assignees] = await Promise.all([
+        projectPermissionAllows(ctx, input.id, "canDeleteTasks").catch(() => false),
+        /* The panel's edit and create controls ask the same questions the task
+           mutations ask (`canEditProjects`, `canAssignTasks`), so a view-only
+           mentor is not shown buttons that are always refused. */
+        projectPermissionAllows(ctx, input.id, "canEditProjects").catch(() => false),
+        projectPermissionAllows(ctx, input.id, "canAssignTasks").catch(() => false),
+        listAssignees(ctx.db, input.id),
+      ]);
 
       return {
         ...project,
@@ -585,6 +590,9 @@ export const projectRouter = createTRPCRouter({
         userHasWriteAccess: hasWriteAccess,
         userCanDeleteTasks: canDeleteTasks,
         userCanDiscardTasks: isOwner || isOrgAdmin,
+        userCanEditTasks: canEditProjects,
+        userCanCreateTasks: canAssignTasks,
+        assignees,
       };
     }),
 

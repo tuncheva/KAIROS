@@ -15,6 +15,7 @@ import {
   notifyTaskStatusChanged,
 } from "~/server/notifications/workNotices";
 import { notify } from "~/server/notifications/dispatch";
+import { assertAssignable } from "~/server/api/assignees";
 
 /** Longest comment a person can post, matching the completion note. */
 export const TASK_COMMENT_MAX_LENGTH = 2000;
@@ -97,6 +98,7 @@ export const taskRouter = createTRPCRouter({
       // This replaces ~40 lines of inline checks that were copy-pasted into four
       // mutations in this file and had drifted apart; see `~/server/api/authz`.
       await assertProjectPermission(ctx, input.projectId, "canAssignTasks");
+      await assertAssignable(ctx.db, input.projectId, input.assignedToId);
 
       if (input.parentTaskId !== undefined) {
         await assertValidParent(ctx.db, input.projectId, input.parentTaskId);
@@ -282,6 +284,9 @@ export const taskRouter = createTRPCRouter({
       }
 
       await assertProjectPermission(ctx, task.projectId, "canEditProjects");
+      if (input.assignedToId && input.assignedToId !== task.assignedToId) {
+        await assertAssignable(ctx.db, task.projectId, input.assignedToId);
+      }
 
       const parentChanged =
         input.parentTaskId !== undefined && input.parentTaskId !== task.parentTaskId;

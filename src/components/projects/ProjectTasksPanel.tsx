@@ -200,6 +200,12 @@ export function ProjectTasksPanel({
 
   const isOwner = projectQuery.data?.createdById === userId;
   const canWrite = isOwner || (projectQuery.data?.userHasWriteAccess ?? false);
+  /* Write access to the project is not the same as being allowed to change its
+     tasks: in an organisation that takes the role's flags, and a view-only
+     mentor has write access but neither flag. The server answers both, so the
+     controls match what the mutations will accept. */
+  const canEditTasks = projectQuery.data?.userCanEditTasks ?? false;
+  const canCreateTasks = projectQuery.data?.userCanCreateTasks ?? false;
 
   /*
    * Two routes to removing a task, and the server decides which the caller has.
@@ -219,27 +225,19 @@ export function ProjectTasksPanel({
     [projectQuery.data],
   );
 
-  const members: TaskMember[] = useMemo(() => {
-    const project = projectQuery.data;
-    if (!project) return [];
-    const owner = project.createdById
-      ? [
-          {
-            id: project.createdById,
-            name: project.createdBy?.name ?? project.createdBy?.email ?? null,
-            email: project.createdBy?.email ?? null,
-            image: project.createdBy?.image ?? null,
-          },
-        ]
-      : [];
-    const collaborators = (project.collaborators ?? []).map((row) => ({
-      id: row.collaboratorId,
-      name: row.collaborator?.name ?? null,
-      email: row.collaborator?.email ?? null,
-      image: row.collaborator?.image ?? null,
-    }));
-    return [...owner, ...collaborators];
-  }, [projectQuery.data]);
+  /* Who the picker offers comes from the server, which applies the same rule
+     when a task is saved: the owner, the collaborators and, for an
+     organisation's project, its members. */
+  const members: TaskMember[] = useMemo(
+    () =>
+      (projectQuery.data?.assignees ?? []).map((person) => ({
+        id: person.id,
+        name: person.name ?? person.email ?? null,
+        email: person.email ?? null,
+        image: person.image ?? null,
+      })),
+    [projectQuery.data],
+  );
 
   const invalidate = async () => {
     await Promise.all([
@@ -417,7 +415,7 @@ export function ProjectTasksPanel({
 
         <span className="hidden flex-1 sm:block" />
 
-        {canWrite && (
+        {canCreateTasks && (
           <button
             type="button"
             onClick={() => openCreate()}
@@ -454,7 +452,7 @@ export function ProjectTasksPanel({
               >
                 <button
                   type="button"
-                  disabled={!canWrite || updateStatus.isPending}
+                  disabled={!canEditTasks || updateStatus.isPending}
                   onClick={() =>
                     updateStatus.mutate({
                       taskId: task.id,
@@ -620,9 +618,9 @@ export function ProjectTasksPanel({
                     ))}
                 </div>
 
-                {canWrite && (
+                {(canCreateTasks || canEditTasks || canRemoveTasks) && (
                   <div className="flex items-center gap-1">
-                    {task.parentTaskId == null && (
+                    {canCreateTasks && task.parentTaskId == null && (
                       <button
                         type="button"
                         onClick={() => openCreate(task.id)}
@@ -633,15 +631,17 @@ export function ProjectTasksPanel({
                         <Plus size={15} strokeWidth={1.6} aria-hidden />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => openEdit(task)}
-                      aria-label={t("edit")}
-                      title={t("edit")}
-                      className="text-tui-ink3 hover:bg-tui-ink/[0.06] hover:text-tui-ink flex h-8 w-8 items-center justify-center rounded-full transition-colors"
-                    >
-                      <Pencil size={15} strokeWidth={1.6} aria-hidden />
-                    </button>
+                    {canEditTasks && (
+                      <button
+                        type="button"
+                        onClick={() => openEdit(task)}
+                        aria-label={t("edit")}
+                        title={t("edit")}
+                        className="text-tui-ink3 hover:bg-tui-ink/[0.06] hover:text-tui-ink flex h-8 w-8 items-center justify-center rounded-full transition-colors"
+                      >
+                        <Pencil size={15} strokeWidth={1.6} aria-hidden />
+                      </button>
+                    )}
                     {canRemoveTasks && (
                       <button
                         type="button"
