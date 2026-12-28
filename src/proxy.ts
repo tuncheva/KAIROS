@@ -54,6 +54,9 @@ const PUBLIC_PATHS = new Set([
   "/terms",
   "/security",
   "/about",
+  // The AI evaluation results are part of the project page a reviewer opens
+  // without an account, so they sit with /about rather than behind sign-in.
+  "/about/evaluation",
   "/contact",
   "/careers",
   // The one marketing page that was missing, and the expensive one to miss: a

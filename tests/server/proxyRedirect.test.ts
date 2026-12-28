@@ -127,4 +127,12 @@ describe("proxy — an API call with no session", () => {
     );
     expect(res.status).toBe(200);
   });
+
+  it("lets a signed-out visitor read the about and evaluation pages", () => {
+    for (const path of ["/about", "/about/evaluation"]) {
+      const res = proxy(new NextRequest(`http://localhost:3000${path}`));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
 });
