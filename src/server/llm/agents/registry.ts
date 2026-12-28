@@ -75,7 +75,7 @@ export const AGENTS: readonly AgentDescriptor[] = [
     name: DEFAULT_AGENT_NAMES.workspace_concierge,
     role: a1WorkspaceConciergeProfile.name,
     description:
-      "Answers questions about your workspace and routes anything that needs a change to the right specialist. Reads only — it cannot alter workspace data.",
+      "Answers questions about your workspace and routes anything that needs a change to the right specialist. Reads the workspace; writes only to your personal memory and your reminders.",
     kind: "conversational",
     tools: a1WorkspaceConciergeProfile.draftToolAllowlist,
     operations: [],
