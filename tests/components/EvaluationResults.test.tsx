@@ -178,6 +178,8 @@ function modelResult(model: string): ModelResult {
 function mainRun(): EvaluationSummary {
   return parseEvaluationSummary({
     ...committed,
+    kind: "main",
+    dryRun: false,
     runId: "2027-01-10-main",
     generatedAt: "2027-01-10T12:00:00Z",
     run: {
@@ -222,8 +224,16 @@ describe("the committed summary", () => {
 describe("EvaluationResults", () => {
   it("says the experiment has not been run, and shows no numbers", async () => {
     charts.length = 0;
+    // The committed summary is the dry pilot. Before any run it held no
+    // models and an empty case set, which the page reads as "not run".
+    const notRun = {
+      ...committed,
+      dryRun: false,
+      design: { ...committed.design, cases: 0, requests: 0, byCategory: {} },
+      models: [],
+    };
     const { container } = render(
-      await EvaluationResults({ summarySource: committed }),
+      await EvaluationResults({ summarySource: notRun }),
     );
 
     expect(
