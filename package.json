@@ -80,6 +80,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.3",
+    "@napi-rs/canvas": "^0.1.90",
     "@next/eslint-plugin-next": "^16.1.6",
     "@tailwindcss/postcss": "^4.0.15",
     "@testing-library/jest-dom": "^6.9.1",
