@@ -17,6 +17,8 @@
     "db:verify": "dotenv -e .env -- tsx scripts/verify-schema.ts",
     "dev": "node --max-old-space-size=8192 --disable-warning=ExperimentalWarning server.ts",
     "dev:next": "next dev --webpack",
+    "eval:experiment": "tsx --tsconfig scripts/tsconfig.scripts.json scripts/eval-experiment.ts",
+    "eval:experiment:report": "tsx --tsconfig scripts/tsconfig.scripts.json scripts/eval-experiment.ts report",
     "eval:live": "dotenv -e .env -- vitest run --config vitest.eval.config.ts",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
     "format:write": "prettier --write \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
