@@ -1019,8 +1019,8 @@
         "bulkInviteHint": "Използвайте запетая, точка и запетая или нов ред.",
         "bulkInviteAction": "Изпрати масови покани",
         "bulkInviteNoValidEmails": "Няма валидни имейл адреси.",
-        "bulkInviteSent": "Изпратени {count} покани",
-        "bulkInvitePartial": "{count} покани неуспешни",
+        "bulkInviteSent": "{count, plural, one {Изпратена е # покана} other {Изпратени са # покани}}",
+        "bulkInvitePartial": "{count, plural, one {# покана не беше изпратена} other {# покани не бяха изпратени}}",
         "bulkInviteFailed": "Не бяха изпратени покани.",
         "emailPlaceholder": "Имейл адрес",
         "noName": "Без име",
@@ -1879,8 +1879,8 @@
     "noActionsAvailable": "Няма налични действия",
     "reminderSet": "Напомняне зададено за {time} преди",
     "reminderMinutes": "{count} мин",
-    "reminderHours": "{count} часа",
-    "reminderDays": "{count} дни",
+    "reminderHours": "{count, plural, one {# час} other {# часа}}",
+    "reminderDays": "{count, plural, one {# ден} other {# дни}}",
     "getNotified": "Получаване на известие преди събитието?",
     "reminderPastEvent": "Събитието вече е минало — няма за какво да ви напомним.",
     "reminderNeedsRsvp": "Първо потвърдете „Отивам“ или „Може би“, след това изберете кога да ви напомним.",
@@ -2052,8 +2052,8 @@
     "countdown": {
       "now": "Случва се сега",
       "soon": "След {count} мин",
-      "hours": "След {count} часа",
-      "days": "След {count} дни"
+      "hours": "След {count, plural, one {# час} other {# часа}}",
+      "days": "След {count, plural, one {# ден} other {# дни}}"
     },
     "attendanceNames": "{names} ще отиде",
     "attendanceNamesAndMore": "{names} и още {count} ще отидат",
@@ -3040,7 +3040,7 @@
     },
     "updated": {
       "today": "ДНЕС",
-      "days": "ПРЕДИ {count} ДНИ",
+      "days": "ПРЕДИ {count, plural, one {# ДЕН} other {# ДНИ}}",
       "week": "ПРЕДИ 1 СЕДМИЦА",
       "weeks": "ПРЕДИ {count} СЕДМИЦИ",
       "never": "НИКОГА"

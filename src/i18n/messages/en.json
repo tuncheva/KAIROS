@@ -1879,8 +1879,8 @@
     "noActionsAvailable": "No actions available",
     "reminderSet": "Reminder set for {time} before",
     "reminderMinutes": "{count} min",
-    "reminderHours": "{count} hour(s)",
-    "reminderDays": "{count} day(s)",
+    "reminderHours": "{count, plural, one {# hour} other {# hours}}",
+    "reminderDays": "{count, plural, one {# day} other {# days}}",
     "getNotified": "Get notified before event?",
     "reminderPastEvent": "This event has already happened — there is nothing left to remind you about.",
     "reminderNeedsRsvp": "Say you are going or maybe first, then pick when to be reminded.",
@@ -2052,8 +2052,8 @@
     "countdown": {
       "now": "Happening now",
       "soon": "In {count} min",
-      "hours": "In {count} hours",
-      "days": "In {count} days"
+      "hours": "In {count, plural, one {# hour} other {# hours}}",
+      "days": "In {count, plural, one {# day} other {# days}}"
     },
     "attendanceNames": "{names} is going",
     "attendanceNamesAndMore": "{names} and {count} others are going",
@@ -3040,7 +3040,7 @@
     },
     "updated": {
       "today": "TODAY",
-      "days": "{count} DAYS AGO",
+      "days": "{count, plural, one {# DAY} other {# DAYS}} AGO",
       "week": "1 WEEK AGO",
       "weeks": "{count} WEEKS AGO",
       "never": "NEVER"
