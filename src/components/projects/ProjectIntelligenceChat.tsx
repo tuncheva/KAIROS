@@ -367,6 +367,7 @@ function clampText(s: string, max = 20_000): string {
  */
 const AI_ERROR_KEYS: Record<string, string> = {
   AI_UNAVAILABLE: "aiUnavailable",
+  AI_QUOTA: "errors.quota",
   AI_NOT_CONFIGURED: "errors.notConfigured",
   AI_BAD_REQUEST: "errors.badRequest",
   AI_TRUNCATED: "errors.truncated",

@@ -1334,3 +1334,29 @@ describe("modelClient — system messages on Gemini", () => {
     expect(sent.map((m) => m.role)).toEqual(TURN.map((m) => m.role));
   });
 });
+
+describe("modelClient — a spent quota", () => {
+  it("tells a quota from an outage once the chain runs out", async () => {
+    // 429 without Retry-After on every candidate: the quota is gone.
+    fetchMock.mockImplementation(() => Promise.resolve(errorResponse(429)));
+    const { LlmQuotaExceededError } = await import("~/server/llm/core/modelClient");
+    const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
+
+    const err = await chatCompletion({ messages: USER }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(LlmQuotaExceededError);
+    // Still "unavailable" to every caller that only asks whether the model answered.
+    expect(err).toBeInstanceOf(LlmUnavailableError);
+    expect(aiErrorCode(err)).toBe("AI_QUOTA");
+  });
+
+  it("keeps an outage an outage", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(errorResponse(503)));
+    const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1000 });
+
+    const err = await chatCompletion({ messages: USER }).catch((e: unknown) => e);
+
+    expect(aiErrorCode(err)).toBe("AI_UNAVAILABLE");
+  });
+});

@@ -600,7 +600,7 @@ export class LlmTimeoutError extends Error {
  * swap in a localised string.
  */
 export class LlmUnavailableError extends Error {
-  readonly code = "AI_UNAVAILABLE";
+  readonly code: "AI_UNAVAILABLE" | "AI_QUOTA" = "AI_UNAVAILABLE";
   override readonly cause: unknown;
 
   constructor(cause: unknown) {
@@ -609,6 +609,23 @@ export class LlmUnavailableError extends Error {
     );
     this.name = "LlmUnavailableError";
     this.cause = cause;
+  }
+}
+
+/**
+ * The chain ran out on a rate limit or a spent quota (429), not an outage.
+ *
+ * Still an {@link LlmUnavailableError} for every caller that only asks "did
+ * the model answer?", but told apart: the user is better served by "the AI
+ * quota is used up for now" than by "temporarily unavailable", and an
+ * evaluation must not count a quota as the model's failure.
+ */
+export class LlmQuotaExceededError extends LlmUnavailableError {
+  override readonly code = "AI_QUOTA" as const;
+
+  constructor(cause: unknown) {
+    super(cause);
+    this.name = "LlmQuotaExceededError";
   }
 }
 
@@ -1147,6 +1164,9 @@ async function handleFailure(
 function chainExhausted(lastError: unknown): Error {
   if (lastError instanceof LlmHttpError && lastError.status === 400) return lastError;
   log.error("every LLM candidate failed", { err: lastError });
+  if (lastError instanceof LlmHttpError && lastError.status === 429) {
+    return new LlmQuotaExceededError(lastError);
+  }
   return new LlmUnavailableError(lastError);
 }
 
