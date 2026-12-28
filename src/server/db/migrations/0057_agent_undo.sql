@@ -1,0 +1,2 @@
+ALTER TABLE "agent_notes_vault_applies" ADD COLUMN "undone_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "agent_task_planner_applies" ADD COLUMN "undone_at" timestamp with time zone;

@@ -155,7 +155,6 @@ const PROMPTS: Array<[string, (message: string) => string]> = [
         {
           session: {
             userId: "u1",
-            email: "a@example.com",
             name: "Alice",
             activeOrganizationId: 1,
           },

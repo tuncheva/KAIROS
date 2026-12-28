@@ -96,7 +96,7 @@ export async function detectFindings(
 ): Promise<{ findings: Finding[]; projectNames: Map<number, string> }> {
   const stallDays =
     options.stalledAfterDays ?? agentSetting(undefined, "risk_radar.stalledAfterDays");
-  const scope = await loadVisibleScope(ctx, userId);
+  const scope = await loadVisibleScope(ctx, userId, { workspaces: "all" });
 
   const visible = await ctx.db
     .select({ id: projects.id, title: projects.title })

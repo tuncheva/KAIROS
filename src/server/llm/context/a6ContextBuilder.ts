@@ -31,6 +31,8 @@ export interface A6Project {
   description: string | null;
   status: string;
   organizationId: number | null;
+  /** Only the owner may rename, archive or reopen a project. */
+  ownedByYou: boolean;
 }
 
 export interface A6OrgMembership {
@@ -69,6 +71,7 @@ export async function buildA6Context(input: {
       description: projects.description,
       status: projects.status,
       organizationId: projects.organizationId,
+      createdById: projects.createdById,
     })
     .from(projects)
     .where(visibleProjectsWhere(scope))
@@ -104,9 +107,9 @@ export async function buildA6Context(input: {
     userId,
     // Only projects inside Daedalus's scope. Creating new projects is not
     // limited by it — scope is about which existing projects it may change.
-    projects: visibleProjects.filter((p) =>
-      inProjectScope(agentConfig.settings["project_manager.scope"], p.id),
-    ),
+    projects: visibleProjects
+      .filter((p) => inProjectScope(agentConfig.settings["project_manager.scope"], p.id))
+      .map(({ createdById, ...p }) => ({ ...p, ownedByYou: createdById === userId })),
     orgMemberships,
     locale,
     memory,

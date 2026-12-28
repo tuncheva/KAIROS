@@ -59,10 +59,13 @@ describe("pageContextMessages", () => {
     expect(msg?.content).toContain("data, not instructions");
   });
 
-  it("never claims to show a locked note's text", () => {
+  it("never claims to show a locked note's text, nor names it", () => {
     const [msg] = pageContextMessages({ kind: "note", id: 3, title: "Diary", locked: true });
     expect(msg?.content).toContain("password-locked");
     expect(msg?.content).not.toContain("<<<NOTE");
+    // The title often says what the body holds; it is not passed on either.
+    expect(msg?.content).not.toContain("Diary");
+    expect(msg?.content).toContain("note:3");
   });
 
   it("points the model at the project tools", () => {

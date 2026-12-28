@@ -20,10 +20,11 @@
 import "server-only";
 import { toPlainText } from "~/server/llm/core/plainText";
 
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
 
 import type { TRPCContext } from "~/server/api/trpc";
-import { events, projects, tasks } from "~/server/db/schema";
+import { events, projects, tasks, users } from "~/server/db/schema";
+import { DEFAULT_TIME_ZONE, isValidTimeZone, localDayKeyIn } from "~/lib/timezone";
 import { createLogger } from "~/server/logger";
 import { DEFAULT_AGENT_NAMES } from "~/lib/agentNames";
 import type { AgentSettingValue } from "~/lib/agentSettings";
@@ -46,6 +47,53 @@ export interface BriefFacts {
   openFindings: number;
 }
 
+/** The zone's offset from UTC, in ms, at this instant (seconds precision). */
+function zoneOffsetMs(timeZone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(at);
+  const read = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const wall = Date.UTC(read("year"), read("month") - 1, read("day"), read("hour"), read("minute"), read("second"));
+  return wall - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+/** The instant local midnight starts the given civil day in this zone. */
+function localMidnight(timeZone: string, year: number, month: number, day: number): Date {
+  const guess = Date.UTC(year, month - 1, day);
+  // Twice: the offset at the guess can differ from the offset at midnight
+  // itself when a DST change falls between them.
+  const first = guess - zoneOffsetMs(timeZone, new Date(guess));
+  return new Date(guess - zoneOffsetMs(timeZone, new Date(first)));
+}
+
+/**
+ * Where yesterday, today and tomorrow begin for someone in `timeZone` at `now`.
+ *
+ * The brief is sent at the user's local hour, so "today" has to be their local
+ * day too: by UTC, a task due at 01:00 in Sofia was already overdue, and at
+ * 07:00 in Tokyo the whole brief described yesterday.
+ */
+export function localDayBounds(
+  timeZone: string,
+  now: Date,
+): { yesterday: Date; startOfDay: Date; endOfDay: Date } {
+  const zone = isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+  const [y, m, d] = localDayKeyIn(zone, now).split("-").map(Number) as [number, number, number];
+  return {
+    yesterday: localMidnight(zone, y, m, d - 1),
+    startOfDay: localMidnight(zone, y, m, d),
+    endOfDay: localMidnight(zone, y, m, d + 1),
+  };
+}
+
 /**
  * Gather the day's numbers.
  *
@@ -56,8 +104,9 @@ export async function collectBriefFacts(
   ctx: TRPCContext,
   userId: string,
   findings: Finding[],
+  now: Date = new Date(),
 ): Promise<BriefFacts> {
-  const scope = await loadVisibleScope(ctx, userId);
+  const scope = await loadVisibleScope(ctx, userId, { workspaces: "all" });
   const visible = await ctx.db
     .select({ id: projects.id, title: projects.title })
     .from(projects)
@@ -66,11 +115,15 @@ export async function collectBriefFacts(
   const titleById = new Map(visible.map((p) => [p.id, p.title]));
   const projectIds = visible.map((p) => p.id);
 
-  const now = new Date();
-  const startOfDay = new Date(now);
-  startOfDay.setUTCHours(0, 0, 0, 0);
-  const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000);
-  const yesterday = new Date(startOfDay.getTime() - 24 * 60 * 60 * 1000);
+  const [zoneRow] = await ctx.db
+    .select({ timeZone: users.timezone })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  const { startOfDay, endOfDay, yesterday } = localDayBounds(
+    zoneRow?.timeZone ?? DEFAULT_TIME_ZONE,
+    now,
+  );
 
   if (!projectIds.length) {
     return {
@@ -91,7 +144,7 @@ export async function collectBriefFacts(
           inArray(tasks.projectId, projectIds),
           eq(tasks.assignedToId, userId),
           gte(tasks.dueDate, startOfDay),
-          lte(tasks.dueDate, endOfDay),
+          lt(tasks.dueDate, endOfDay),
         ),
       )
       .limit(10),
@@ -103,7 +156,7 @@ export async function collectBriefFacts(
         and(
           inArray(tasks.projectId, projectIds),
           eq(tasks.assignedToId, userId),
-          lte(tasks.dueDate, startOfDay),
+          lt(tasks.dueDate, startOfDay),
           sql`${tasks.status} <> 'completed'`,
         ),
       )
@@ -116,7 +169,7 @@ export async function collectBriefFacts(
         and(
           inArray(tasks.projectId, projectIds),
           gte(tasks.completedAt, yesterday),
-          lte(tasks.completedAt, startOfDay),
+          lt(tasks.completedAt, startOfDay),
         ),
       )
       .then((r) => r[0]),
@@ -124,7 +177,7 @@ export async function collectBriefFacts(
     ctx.db
       .select({ id: events.id, title: events.title })
       .from(events)
-      .where(and(gte(events.eventDate, startOfDay), lte(events.eventDate, endOfDay)))
+      .where(and(gte(events.eventDate, startOfDay), lt(events.eventDate, endOfDay)))
       .limit(5),
   ]);
 

@@ -11,7 +11,7 @@
  * pointed at turned out not to be theirs, and it costs nothing to keep.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { TRPCContext } from "~/server/api/trpc";
 import { assertProjectAccess } from "~/server/api/authz";
@@ -39,12 +39,14 @@ export async function resolvePageContext(
         // Owner only — the same rule as `listNotesMetadata` and the Notes Vault.
         // By whichever id the URL carried; the agent is always told the numeric
         // one, which is what its tools and citations use.
+        // A locked note's title and body are not read at all — see
+        // `LOCKED_NOTE_TITLE` for why the title counts as content here.
         const [note] = await ctx.db
           .select({
             id: stickyNotes.id,
-            title: stickyNotes.title,
-            content: stickyNotes.content,
-            passwordHash: stickyNotes.passwordHash,
+            title: sql<string | null>`case when ${stickyNotes.passwordHash} is null then ${stickyNotes.title} end`,
+            content: sql<string | null>`case when ${stickyNotes.passwordHash} is null then ${stickyNotes.content} end`,
+            locked: sql<boolean>`${stickyNotes.passwordHash} is not null`,
           })
           .from(stickyNotes)
           .where(
@@ -59,14 +61,12 @@ export async function resolvePageContext(
 
         if (!note) return { kind: "notes" };
 
-        const locked = note.passwordHash !== null;
+        if (note.locked) return { kind: "note", id: note.id, locked: true };
         return {
           kind: "note",
           id: note.id,
           title: note.title ?? undefined,
-          ...(locked
-            ? { locked: true }
-            : { content: note.content.slice(0, PAGE_NOTE_MAX_CHARS) }),
+          content: (note.content ?? "").slice(0, PAGE_NOTE_MAX_CHARS),
         };
       }
 

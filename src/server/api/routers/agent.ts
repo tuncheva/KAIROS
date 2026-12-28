@@ -332,7 +332,6 @@ export const agentRouter = createTRPCRouter({
         ctx,
         draftId: input.draftId,
         confirmationToken: input.confirmationToken,
-        handoffContext: input.handoffContext,
       });
     }),
 
@@ -1036,8 +1035,14 @@ export const agentRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  /** "Show me what a brief looks like" — costs one system-budget request. */
-  previewBrief: protectedProcedure.mutation(async ({ ctx }) => {
+  /**
+   * "Show me what a brief looks like". Counts against the user's own daily AI
+   * quota before it touches the system budget, so pressing it in a loop stops
+   * at the user's limit instead of sending brief after brief (by email too,
+   * when that is the channel) and draining the budget the scheduled briefs
+   * run on.
+   */
+  previewBrief: rateLimitedProcedure.mutation(async ({ ctx }) => {
     const sent = await runBriefNow(ctx.session.user.id);
     return {
       sent: sent > 0,

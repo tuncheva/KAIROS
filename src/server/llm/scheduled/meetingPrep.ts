@@ -146,7 +146,7 @@ export async function collectPrepFacts(
   if (!upcoming.length) return { meetings: [] };
 
   // Scope resolved once for the whole run rather than per meeting.
-  const scope = await loadVisibleScope(ctx, userId);
+  const scope = await loadVisibleScope(ctx, userId, { workspaces: "all" });
   const visible = await ctx.db
     .select({ id: projects.id, title: projects.title })
     .from(projects)

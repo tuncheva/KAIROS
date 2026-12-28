@@ -37,6 +37,7 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  withDraftClaim,
 } from "./shared";
 import { getCalendarAccess } from "~/server/llm/calendar/calendarToken";
 import { eventSubscribers } from "~/server/notifications/audience";
@@ -275,11 +276,11 @@ export const a4EventsPublisher = {
     };
   },
 
-  async eventsPublisherApply(input: {
+  eventsPublisherApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-  }): Promise<EventsPublisherApplyOutput> {
+  }, claim): Promise<EventsPublisherApplyOutput> => {
     const userId = requireUserId(input.ctx);
     const tokenPayload = readConfirmationToken(input.confirmationToken);
 
@@ -321,6 +322,14 @@ export const a4EventsPublisher = {
         message: "Confirmation token mismatch",
       });
     }
+
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentEventsPublisherDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
 
     const plan = EventsPublisherDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
@@ -645,5 +654,5 @@ export const a4EventsPublisher = {
       .where(eq(agentEventsPublisherDrafts.id, draft.id));
 
     return { applied: true as const, results };
-  },
+  }),
 };

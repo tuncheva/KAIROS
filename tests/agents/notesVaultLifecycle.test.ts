@@ -15,7 +15,9 @@ vi.mock("~/server/llm/core/jsonRepair", () => ({ completeJson }));
 const buildA3Context = vi.fn();
 vi.mock("~/server/llm/context/a3ContextBuilder", () => ({ buildA3Context }));
 
-vi.mock("~/server/llm/prompts/a3Prompts", () => ({
+// Only the prompt text is stubbed: the draft guard reads the real visibility rules.
+vi.mock("~/server/llm/prompts/a3Prompts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   getA3SystemPrompt: () => "system",
 }));
 
@@ -78,7 +80,8 @@ function makeDb(draft: DraftRow | null) {
       set: (values: Record<string, unknown>) => ({
         where: () => {
           if (state.draft) state.draft = { ...state.draft, ...values } as DraftRow;
-          return Promise.resolve();
+          // The apply claims its draft with `update … returning`.
+          return thenableWithReturning(state.draft ? [{ id: state.draft.id }] : []);
         },
       }),
     }),
@@ -88,6 +91,8 @@ function makeDb(draft: DraftRow | null) {
         return Promise.resolve();
       },
     }),
+    // Apply runs in a transaction; this fake has no rollback to model.
+    transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
   };
 
   return { db, state };

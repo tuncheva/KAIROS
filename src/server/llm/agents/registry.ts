@@ -75,7 +75,7 @@ export const AGENTS: readonly AgentDescriptor[] = [
     name: DEFAULT_AGENT_NAMES.workspace_concierge,
     role: a1WorkspaceConciergeProfile.name,
     description:
-      "Answers questions about your workspace and routes anything that needs a change to the right specialist. Reads only — it cannot alter workspace data.",
+      "Answers questions about your workspace and routes anything that needs a change to the right specialist. Reads the workspace; writes only to your personal memory and your reminders.",
     kind: "conversational",
     tools: a1WorkspaceConciergeProfile.draftToolAllowlist,
     operations: [],
@@ -97,7 +97,7 @@ export const AGENTS: readonly AgentDescriptor[] = [
     name: DEFAULT_AGENT_NAMES.notes_vault,
     role: "Notes Vault",
     description:
-      "Creates, edits and deletes notes. Locked notes are excluded before their content is ever loaded.",
+      "Creates, edits and deletes notes. Locked notes are never loaded or changed: neither their title nor their text reaches the model.",
     kind: "conversational",
     tools: [],
     operations: ["create note", "update note", "delete note", "generate and create note"],

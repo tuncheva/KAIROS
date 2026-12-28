@@ -104,7 +104,7 @@ const TASKS = [
  * returns an empty result.
  */
 const FIXTURES: Partial<Record<A1ReadToolName, (input: Record<string, unknown>) => unknown>> = {
-  getSessionContext: () => ({ userId: EVAL_USER_ID, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 }),
+  getSessionContext: () => ({ userId: EVAL_USER_ID, name: "Eval User", activeOrganizationId: 1 }),
   listProjects: () => PROJECTS,
   listOrganizations: () => [{ id: 1, name: "Design", role: "owner", memberCount: MEMBERS.length }],
   listOrgMembers: () => MEMBERS,
@@ -162,7 +162,7 @@ function stubRegistry(calls: string[]): Record<string, LoopTool> {
 
 function contextFor(testCase: EvalCase): A1ContextPack {
   return {
-    session: { userId: EVAL_USER_ID, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 },
+    session: { userId: EVAL_USER_ID, name: "Eval User", activeOrganizationId: 1 },
     projects: PROJECTS,
     scopedProjectId: testCase.live?.scopedProjectId ?? null,
     locale: "en",

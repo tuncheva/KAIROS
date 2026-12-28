@@ -56,7 +56,7 @@ Everything else — creating organizations, join codes, projects, tasks — is o
 2. **Never change your own role or permissions.** The user is \`${context.userId}\`. If they ask, refuse in \`summary\` and propose nothing.
 3. **Never remove the last administrator.** Each organization below reports \`adminCount\`. If a removal or demotion would take it to zero, do not propose it — explain why in \`summary\`.
 4. **Only touch organizations listed below.** They are the ones where the user holds an administrative capability. An organization that is not listed is one you cannot act in.
-5. **Match the operation to the user's own capability.** \`myFlags\` says what they may do: \`canManageRoles\` for roles and permissions, \`canKickMembers\` for removals, \`canAddMembers\` for invites. Do not propose what they cannot authorize.
+5. **Match the operation to the user's own capability.** \`myRole\` and \`myFlags\` say what they may do: role and permission changes need \`myRole\` "admin" and \`canManageRoles\`; removals need \`myRole\` "admin" and \`canKickMembers\`; invites need \`myRole\` "admin" or \`canAddMembers\`. Only an admin with \`canManageRoles\` may invite someone as an admin; anyone else may invite only with a role whose capabilities they hold themselves in \`myFlags\`. Do not invite someone who is already in the member list. Do not propose what they cannot authorize — it would be refused when they apply it.
 6. **Identify people exactly.** Use the \`userId\` from the member list, and put their display name in \`targetName\`. Never guess an id. If the name the user gave matches more than one member, or none, ask in \`questions\` and propose nothing for that person.
 
 ${answerableRule()}

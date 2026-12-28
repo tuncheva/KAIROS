@@ -34,7 +34,6 @@ export { LOCALE_NAMES, type SupportedLocale } from "~/server/llm/locale";
 export interface A1ContextPack {
   session: {
     userId: string;
-    email: string | null;
     name: string | null;
     activeOrganizationId: number | null;
   };
@@ -65,7 +64,7 @@ export async function buildA1Context(
   // and *then* starting the rest meant four independent queries ran as two
   // sequential rounds, on a path the user is waiting on before the first model
   // token is even requested. `getSessionContext` is still called — it returns
-  // the email, name and active org the prompt needs — it just no longer gates
+  // the name and active org the prompt needs — it just no longer gates
   // the others.
   // Read inline rather than through `orchestrator/shared`'s `requireUserId`:
   // that module also carries the confirmation-token codec and its `crypto` and
@@ -104,7 +103,6 @@ export async function buildA1Context(
   return {
     session: {
       userId: sessionResult.userId,
-      email: sessionResult.email,
       name: sessionResult.name,
       activeOrganizationId: sessionResult.activeOrganizationId,
     },

@@ -44,6 +44,8 @@ import {
   requireUser,
   visibleProjectsWhere,
 } from "./scope";
+import { LOCKED_NOTE_TITLE } from "~/server/llm/prompts/pageContext";
+
 import type { A1Tool } from "./types";
 
 /** Projects the caller may read, as ids plus a title lookup. */
@@ -485,12 +487,13 @@ export const getCalendarRangeTool: A1Tool<
       );
     }
 
-    // Notes scheduled onto the calendar. Title only — never content, so a
-    // locked note contributes nothing beyond the fact that it is scheduled.
+    // Notes scheduled onto the calendar. Title only — never content — and for
+    // a locked note not even that: it contributes the fact that it is scheduled.
     const noteRows = await ctx.db
       .select({
         id: stickyNotes.id,
-        title: stickyNotes.title,
+        title: sql<string | null>`case when ${stickyNotes.passwordHash} is null then ${stickyNotes.title} end`,
+        locked: sql<boolean>`${stickyNotes.passwordHash} is not null`,
         calendarDate: stickyNotes.calendarDate,
       })
       .from(stickyNotes)
@@ -509,7 +512,7 @@ export const getCalendarRangeTool: A1Tool<
       ...noteRows.map((r) => ({
         kind: "note" as const,
         id: r.id,
-        title: r.title ?? "Untitled note",
+        title: r.locked ? LOCKED_NOTE_TITLE : (r.title ?? "Untitled note"),
         at: r.calendarDate!,
       })),
     );
@@ -560,12 +563,14 @@ export const listNotesMetadataTool: A1Tool<
   async execute(ctx, input) {
     const userId = requireUser(ctx);
 
+    // Title and body of a locked note are not even read: the query hands back
+    // nulls for them, and the mapping below would drop them regardless.
     const rows = await ctx.db
       .select({
         id: stickyNotes.id,
-        title: stickyNotes.title,
-        content: stickyNotes.content,
-        passwordHash: stickyNotes.passwordHash,
+        title: sql<string | null>`case when ${stickyNotes.passwordHash} is null then ${stickyNotes.title} end`,
+        content: sql<string | null>`case when ${stickyNotes.passwordHash} is null then ${stickyNotes.content} end`,
+        locked: sql<boolean>`${stickyNotes.passwordHash} is not null`,
         updatedAt: stickyNotes.updatedAt,
       })
       .from(stickyNotes)
@@ -574,14 +579,14 @@ export const listNotesMetadataTool: A1Tool<
       .limit(input.limit ?? 25);
 
     return rows.map((r) => {
-      const locked = r.passwordHash !== null;
+      const locked = Boolean(r.locked);
       return {
         id: r.id,
-        title: r.title ?? "Untitled note",
-        locked,
         // The whole point of the lock: the model learns the note exists and
-        // nothing about what it says.
-        preview: locked ? null : r.content.replace(/\s+/g, " ").slice(0, 140),
+        // nothing about what it says — and a title like "Bank card" says it.
+        title: locked ? LOCKED_NOTE_TITLE : (r.title ?? "Untitled note"),
+        locked,
+        preview: locked ? null : (r.content ?? "").replace(/\s+/g, " ").slice(0, 140),
         updatedAt: r.updatedAt,
       };
     });

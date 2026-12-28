@@ -87,7 +87,7 @@ export async function collectRetroFacts(
   userId: string,
   now = new Date(),
 ): Promise<RetroFacts> {
-  const scope = await loadVisibleScope(ctx, userId);
+  const scope = await loadVisibleScope(ctx, userId, { workspaces: "all" });
   const visible = await ctx.db
     .select({ id: projects.id, title: projects.title })
     .from(projects)

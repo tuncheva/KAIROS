@@ -3,7 +3,7 @@
  */
 
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import { buildBeforeImage } from "~/server/llm/beforeImage";
 
@@ -15,9 +15,16 @@ import {
   type NotesVaultApplyOutput,
 } from "~/server/llm/schemas/a3NotesVaultSchemas";
 
-import { buildA3Context } from "~/server/llm/context/a3ContextBuilder";
+import {
+  buildA3Context,
+  type NotesVaultContextPack,
+} from "~/server/llm/context/a3ContextBuilder";
 
-import { getA3SystemPrompt } from "~/server/llm/prompts/a3Prompts";
+import {
+  A3_NOTE_FULL_MAX_CHARS,
+  getA3SystemPrompt,
+  noteVisibility,
+} from "~/server/llm/prompts/a3Prompts";
 
 import { completeJson } from "~/server/llm/core/jsonRepair";
 import { chatCompletion } from "~/server/llm/core/modelClient";
@@ -38,7 +45,89 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  tokenStillUsable,
+  withDraftClaim,
 } from "./shared";
+import { noteContentHash, noteContentHashIs } from "./noteVersion";
+
+/** Re-exported: the draft records it for every update, and tests compare it. */
+export { noteContentHash };
+
+type UpdateRefusal = "missing" | "locked" | "tooLong" | "notRead";
+
+const UPDATE_REFUSALS: Record<UpdateRefusal, { en: string; bg: string }> = {
+  missing: {
+    en: "That note is not one of your notes, so it was left as it is.",
+    bg: "Тази бележка не е сред вашите, затова не е променена.",
+  },
+  locked: {
+    en: "This note is locked. Unlock it in Notes and edit it there.",
+    bg: "Бележката е заключена. Отключете я в „Бележки“ и я редактирайте там.",
+  },
+  tooLong: {
+    en: "This note is too long to rewrite safely from the chat. Edit it in Notes.",
+    bg: "Бележката е твърде дълга, за да се пренапише безопасно от чата. Редактирайте я в „Бележки“.",
+  },
+  notRead: {
+    en: "I could not read all of this note in this request. Open the note and ask again from there.",
+    bg: "Не успях да прочета цялата бележка в тази заявка. Отворете бележката и попитайте отново оттам.",
+  },
+};
+
+/**
+ * Keep only the updates the model could make safely, and stamp each with the
+ * hash of the text it was drafted from.
+ *
+ * An update replaces a note's whole text. The model used to be shown note ids
+ * and nothing else, told to "preserve the rest of the note content", and its
+ * `nextContent` was written over whatever the note held — so "add a line to my
+ * list" saved the line and lost the list. Now the prompt carries the text, and
+ * this is the server's half: an update survives only for one of the user's own
+ * notes whose complete text was in the prompt (`noteVisibility` decides both).
+ * The rest move to `blocked` with a reason in the user's language.
+ *
+ * Pure, so the rule is testable without a model or a database.
+ */
+export function guardNoteUpdates(
+  plan: NotesVaultDraft,
+  context: Pick<NotesVaultContextPack, "notes" | "focusNoteIds" | "locale">,
+): NotesVaultDraft {
+  const shown = new Map(noteVisibility(context).map((v) => [v.note.id, v]));
+  const lang = context.locale === "bg" ? "bg" : "en";
+
+  const blocked = [...plan.blocked];
+  const operations: NotesVaultDraft["operations"] = [];
+
+  for (const op of plan.operations) {
+    if (op.type !== "update") {
+      operations.push(op);
+      continue;
+    }
+
+    const entry = shown.get(op.noteId);
+    let refusal: UpdateRefusal | null = null;
+    if (!entry) refusal = "missing";
+    else if (entry.visibility === "locked") refusal = "locked";
+    else if (entry.visibility !== "complete" || entry.note.unlockedContent === undefined) {
+      refusal =
+        (entry.note.unlockedContent ?? "").length > A3_NOTE_FULL_MAX_CHARS ? "tooLong" : "notRead";
+    }
+
+    if (refusal || !entry) {
+      blocked.push({ noteId: op.noteId, reason: UPDATE_REFUSALS[refusal ?? "missing"][lang] });
+      continue;
+    }
+
+    operations.push({
+      ...op,
+      requiresUnlocked: false,
+      baseContentHash: noteContentHash(entry.note.unlockedContent ?? ""),
+    });
+  }
+
+  return { ...plan, operations, blocked };
+}
+
 export const a3NotesVault = {
   async notesVaultDraft(input: {
     ctx: TRPCContext;
@@ -89,21 +178,8 @@ export const a3NotesVault = {
       });
     }
 
-    // Server-side guardrails: enforce requiresUnlocked for password-protected notes.
-    const lockedIds = new Set(
-      contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
-    );
-
-    const guardedPlan: NotesVaultDraft = {
-      ...parseResult.data,
-      operations: parseResult.data.operations.map((op) => {
-        if (op.type !== "update") return op;
-        const requiresUnlocked = lockedIds.has(op.noteId)
-          ? true
-          : op.requiresUnlocked;
-        return { ...op, requiresUnlocked };
-      }),
-    };
+    // Updates only where the model read the whole note, each tied to that text.
+    const guardedPlan = guardNoteUpdates(parseResult.data, contextPack);
 
     // Resolve generateAndCreate operations with a second model call each.
     const resolvedOps: typeof guardedPlan.operations = [];
@@ -190,15 +266,28 @@ export const a3NotesVault = {
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status === "confirmed") {
       // Idempotent confirm: allow the UI to recover if the user clicks Confirm twice.
+      // Hand back the stored token while it can still be applied with; once it
+      // has run out, mint and store a fresh one so the plan can still be applied.
+      let confirmationToken = draft.confirmationToken;
+      if (!tokenStillUsable(confirmationToken)) {
+        confirmationToken = mintConfirmationToken({
+          userId,
+          draftId: draft.id,
+          planHash: draft.planHash,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        await input.ctx.db
+          .update(agentNotesVaultDrafts)
+          .set({ confirmationToken, updatedAt: new Date() })
+          .where(
+            and(
+              eq(agentNotesVaultDrafts.id, draft.id),
+              eq(agentNotesVaultDrafts.status, "confirmed"),
+            ),
+          );
+      }
       return {
-        confirmationToken:
-          draft.confirmationToken ??
-          mintConfirmationToken({
-            userId,
-            draftId: draft.id,
-            planHash: draft.planHash,
-            expiresAt: Date.now() + 10 * 60 * 1000,
-          }),
+        confirmationToken,
         summary: {
           creates: 0,
           updates: 0,
@@ -301,12 +390,11 @@ export const a3NotesVault = {
     };
   },
 
-  async notesVaultApply(input: {
+  notesVaultApply: withDraftClaim(async (input: {
     ctx: TRPCContext;
     draftId: string;
     confirmationToken: string;
-    handoffContext?: Record<string, unknown>;
-  }): Promise<NotesVaultApplyOutput> {
+  }, claim): Promise<NotesVaultApplyOutput> => {
     const userId = requireUserId(input.ctx);
 
     const payload = readConfirmationToken(input.confirmationToken);
@@ -358,38 +446,36 @@ export const a3NotesVault = {
       });
     }
 
+    // The checks above read the draft; this takes it, in one statement, so a
+    // second apply with the same token — another tab, a retry — finds it gone.
+    await claim.take(input.ctx, agentNotesVaultDrafts, {
+      id: draft.id,
+      userId,
+      confirmationToken: input.confirmationToken,
+    });
+
     const plan = NotesVaultDraftSchema.parse(
       JSON.parse(draft.planJson) as unknown,
     );
 
-    // Apply-time guard: only allow locked-note updates/deletes if the plaintext is present in handoffContext.
-    const contextPack = await buildA3Context({
-      ctx: input.ctx,
-      handoffContext: input.handoffContext,
-    });
-    const unlockedIds = new Set(
-      contextPack.notes
-        .filter((n) => n.isLocked && n.unlockedContent)
-        .map((n) => n.id),
-    );
-
-    const lockedIds = new Set(
-      contextPack.notes.filter((n) => n.isLocked).map((n) => n.id),
-    );
-
     const createdNoteIds: number[] = [];
     const updatedNoteIds: number[] = [];
+    /**
+     * The hash of the text each create or update wrote. Undo removes a created
+     * note, or writes an edited one's old text back, only while the note still
+     * holds exactly this — so it never reverts on top of a later edit.
+     */
+    const noteVersions: Record<number, string> = {};
     const deletedNoteIds: number[] = [];
     const blockedNoteIds: number[] = [];
 
     // The notes this plan may change, as they are now — captured before the loop
     // touches any of them, so an edit can be rolled back. See `beforeImage.ts`.
     //
-    // Locked notes are read here even though their content is otherwise withheld:
-    // the plan can only reach one that the user unlocked for this turn, and a
-    // rollback that skipped locked notes would restore some of a plan and not the
-    // rest without saying so. The image lives on an apply row the owner alone can
-    // read, and is culled with it.
+    // Read fresh, password hash included: whether a note is locked is decided
+    // here, at apply, not by the draft and not by anything the client sends. A
+    // locked note is never changed by this agent, so it never enters the image
+    // either — there is nothing to roll back, and its ciphertext stays put.
     const touchedNoteIds = [
       ...new Set(
         plan.operations
@@ -398,12 +484,13 @@ export const a3NotesVault = {
       ),
     ];
 
-    const beforeNotes = touchedNoteIds.length
+    const touchedRows = touchedNoteIds.length
       ? await input.ctx.db
           .select({
             id: stickyNotes.id,
             title: stickyNotes.title,
             content: stickyNotes.content,
+            passwordHash: stickyNotes.passwordHash,
           })
           .from(stickyNotes)
           .where(
@@ -414,7 +501,12 @@ export const a3NotesVault = {
           )
       : [];
 
-    const beforeImage = buildBeforeImage({ notes: beforeNotes });
+    const beforeImage = buildBeforeImage({
+      notes: touchedRows
+        .filter((n) => !n.passwordHash)
+        .map(({ id, title, content }) => ({ id, title, content })),
+    });
+    const beforeById = new Map(touchedRows.map((n) => [n.id, n]));
 
     for (const op of plan.operations) {
       if (op.type === "create") {
@@ -426,26 +518,53 @@ export const a3NotesVault = {
             shareStatus: "private",
           })
           .returning({ id: stickyNotes.id });
-        if (inserted[0]?.id) createdNoteIds.push(inserted[0].id);
+        if (inserted[0]?.id) {
+          createdNoteIds.push(inserted[0].id);
+          noteVersions[inserted[0].id] = noteContentHash(op.content);
+        }
         continue;
       }
 
       if (op.type === "update") {
-        if (op.requiresUnlocked && !unlockedIds.has(op.noteId)) {
+        // Written only over the exact text the draft was made from. A plan
+        // without the hash predates that rule — drafted blind — and a note that
+        // changed since the draft would lose the newer edit, so both are blocked.
+        //
+        // And never into a locked note, whatever the draft says, read fresh
+        // here and again in the UPDATE. Its content column holds ciphertext:
+        // writing plaintext there removed the encryption and bricked the note,
+        // since every read path then decrypts it (the bug `note.update` refuses
+        // for the same reason). The agent has no password to encrypt with, so
+        // a locked note is edited in Notes, not here.
+        const current = beforeById.get(op.noteId);
+        if (
+          !op.baseContentHash ||
+          !current ||
+          current.passwordHash ||
+          noteContentHash(current.content) !== op.baseContentHash
+        ) {
           blockedNoteIds.push(op.noteId);
           continue;
         }
 
-        await input.ctx.db
+        const updated = await input.ctx.db
           .update(stickyNotes)
-          .set({ content: op.nextContent })
+          .set({ content: op.nextContent, updatedAt: new Date() })
           .where(
             and(
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
+              isNull(stickyNotes.passwordHash),
+              noteContentHashIs(op.baseContentHash),
             ),
-          );
+          )
+          .returning({ id: stickyNotes.id });
+        if (updated.length === 0) {
+          blockedNoteIds.push(op.noteId);
+          continue;
+        }
         updatedNoteIds.push(op.noteId);
+        noteVersions[op.noteId] = noteContentHash(op.nextContent);
         continue;
       }
 
@@ -455,20 +574,29 @@ export const a3NotesVault = {
           continue;
         }
 
-        // Require unlocked handoff content for locked note deletes.
-        if (lockedIds.has(op.noteId) && !unlockedIds.has(op.noteId)) {
+        // A locked note is deleted in Notes, behind its password — never on a
+        // claim. This used to pass when the client sent any text for the note
+        // under `handoffContext.unlockedNotes`, password or not.
+        const current = beforeById.get(op.noteId);
+        if (!current || current.passwordHash) {
           blockedNoteIds.push(op.noteId);
           continue;
         }
 
-        await input.ctx.db
+        const removed = await input.ctx.db
           .delete(stickyNotes)
           .where(
             and(
               eq(stickyNotes.id, op.noteId),
               eq(stickyNotes.createdById, userId),
+              isNull(stickyNotes.passwordHash),
             ),
-          );
+          )
+          .returning({ id: stickyNotes.id });
+        if (removed.length === 0) {
+          blockedNoteIds.push(op.noteId);
+          continue;
+        }
         deletedNoteIds.push(op.noteId);
       }
     }
@@ -482,6 +610,7 @@ export const a3NotesVault = {
         updatedNoteIds,
         deletedNoteIds,
         blockedNoteIds,
+        versions: noteVersions,
       }),
       beforeJson: JSON.stringify(beforeImage),
     });
@@ -500,7 +629,7 @@ export const a3NotesVault = {
         blockedNoteIds,
       },
     };
-  },
+  }, { transaction: true }),
 
   // ---------------------------------------------------------------------------
   // A2 Task Planner API

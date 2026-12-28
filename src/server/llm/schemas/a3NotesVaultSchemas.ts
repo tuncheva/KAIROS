@@ -22,6 +22,13 @@ export const NotesVaultOperationUpdateSchema = z
      * Enforced server-side at draft validation time.
      */
     requiresUnlocked: z.boolean(),
+    /**
+     * sha256 of the note's text as the model read it, set by the server when the
+     * draft is stored — never by the model, whose value is overwritten. Apply
+     * writes `nextContent` only while the note still has exactly that text, so a
+     * rewrite drafted from one version cannot land on top of a later edit.
+     */
+    baseContentHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   })
   .strip();
 
@@ -128,7 +135,6 @@ export const NotesVaultApplyInputSchema = z
   .object({
     draftId: z.string().min(1),
     confirmationToken: z.string().min(1),
-    handoffContext: z.record(z.unknown()).optional(),
   })
   .strict();
 
