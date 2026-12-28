@@ -251,11 +251,29 @@ export class DraftClaim {
  *
  * Written as a wrapper so each agent's apply keeps its body as it was and
  * only takes the claim at the point where its checks end and its writes begin.
+ *
+ * With `transaction`, the whole apply — claim, every write, the apply record —
+ * runs in one database transaction: a failure in the second operation leaves
+ * nothing of the first behind, and the draft is confirmed again because the
+ * claim rolls back with the rest. Only for applies whose every write goes
+ * through `ctx.db`: one that also mails, calls an outside calendar or reads
+ * through the global client would either keep those effects after a rollback
+ * or wait on a connection its own transaction holds.
  */
-export function withDraftClaim<I, R>(
+export function withDraftClaim<I extends { ctx: TRPCContext }, R>(
   run: (input: I, claim: DraftClaim) => Promise<R>,
+  opts: { transaction?: boolean } = {},
 ): (input: I) => Promise<R> {
   return async (input: I) => {
+    if (opts.transaction) {
+      return input.ctx.db.transaction(async (tx) =>
+        run(
+          { ...input, ctx: { ...input.ctx, db: tx as unknown as TRPCContext["db"] } },
+          new DraftClaim(),
+        ),
+      );
+    }
+
     const claim = new DraftClaim();
     try {
       return await run(input, claim);
@@ -264,6 +282,22 @@ export function withDraftClaim<I, R>(
       throw err;
     }
   };
+}
+
+/**
+ * Whether a stored confirmation token can still be applied with, with a minute
+ * to spare for the click that follows. Confirming an already confirmed draft
+ * hands this one back — a double click gets the same token — and mints a fresh
+ * one only when it has run out: handing back an expired token left a plan that
+ * could be confirmed but never applied.
+ */
+export function tokenStillUsable(token: string | null): token is string {
+  if (!token) return false;
+  try {
+    return readConfirmationToken(token).expiresAt - Date.now() > 60_000;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

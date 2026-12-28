@@ -45,6 +45,7 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  tokenStillUsable,
   withDraftClaim,
 } from "./shared";
 import { noteContentHash, noteContentHashIs } from "./noteVersion";
@@ -265,15 +266,28 @@ export const a3NotesVault = {
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status === "confirmed") {
       // Idempotent confirm: allow the UI to recover if the user clicks Confirm twice.
+      // Hand back the stored token while it can still be applied with; once it
+      // has run out, mint and store a fresh one so the plan can still be applied.
+      let confirmationToken = draft.confirmationToken;
+      if (!tokenStillUsable(confirmationToken)) {
+        confirmationToken = mintConfirmationToken({
+          userId,
+          draftId: draft.id,
+          planHash: draft.planHash,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        await input.ctx.db
+          .update(agentNotesVaultDrafts)
+          .set({ confirmationToken, updatedAt: new Date() })
+          .where(
+            and(
+              eq(agentNotesVaultDrafts.id, draft.id),
+              eq(agentNotesVaultDrafts.status, "confirmed"),
+            ),
+          );
+      }
       return {
-        confirmationToken:
-          draft.confirmationToken ??
-          mintConfirmationToken({
-            userId,
-            draftId: draft.id,
-            planHash: draft.planHash,
-            expiresAt: Date.now() + 10 * 60 * 1000,
-          }),
+        confirmationToken,
         summary: {
           creates: 0,
           updates: 0,
@@ -615,7 +629,7 @@ export const a3NotesVault = {
         blockedNoteIds,
       },
     };
-  }),
+  }, { transaction: true }),
 
   // ---------------------------------------------------------------------------
   // A2 Task Planner API

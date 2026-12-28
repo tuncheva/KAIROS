@@ -58,6 +58,7 @@ import {
   computePlanHash,
   mintConfirmationToken,
   readConfirmationToken,
+  tokenStillUsable,
   withDraftClaim,
 } from "./shared";
 import {
@@ -556,6 +557,7 @@ export const a2TaskPlanner = {
         planJson: agentTaskPlannerDrafts.planJson,
         planHash: agentTaskPlannerDrafts.planHash,
         status: agentTaskPlannerDrafts.status,
+        confirmationToken: agentTaskPlannerDrafts.confirmationToken,
       })
       .from(agentTaskPlannerDrafts)
       .where(eq(agentTaskPlannerDrafts.id, input.draftId))
@@ -564,6 +566,41 @@ export const a2TaskPlanner = {
     if (!draft)
       throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (draft.status === "confirmed") {
+      // A confirmed draft that was never applied (a second click, or an
+      // auto-apply that failed and rolled back) can be confirmed again: the
+      // stored token while it lasts, a fresh one once it has run out.
+      const plan = TaskPlanDraftSchema.parse(
+        JSON.parse(draft.planJson) as unknown,
+      );
+      let confirmationToken = draft.confirmationToken;
+      if (!tokenStillUsable(confirmationToken)) {
+        confirmationToken = mintConfirmationToken({
+          userId,
+          draftId: draft.id,
+          planHash: draft.planHash,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        await input.ctx.db
+          .update(agentTaskPlannerDrafts)
+          .set({ confirmationToken, updatedAt: new Date() })
+          .where(
+            and(
+              eq(agentTaskPlannerDrafts.id, draft.id),
+              eq(agentTaskPlannerDrafts.status, "confirmed"),
+            ),
+          );
+      }
+      return {
+        confirmationToken,
+        summary: {
+          creates: plan.creates.length,
+          updates: plan.updates.length,
+          statusChanges: plan.statusChanges.length,
+          deletes: plan.deletes.length,
+        },
+      };
+    }
     if (draft.status !== "draft") {
       throw new TRPCError({
         code: "BAD_REQUEST",
@@ -1338,7 +1375,7 @@ export const a2TaskPlanner = {
         deletedTaskIds,
       },
     };
-  }),
+  }, { transaction: true }),
 
   /**
    * General A1 draft — answers workspace questions with LLM.

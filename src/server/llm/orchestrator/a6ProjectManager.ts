@@ -613,5 +613,5 @@ export const a6ProjectManager = {
     }
 
     return { applied: true as const, results };
-  }),
+  }, { transaction: true }),
 };

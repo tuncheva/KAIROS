@@ -36,22 +36,21 @@ describe("claiming a draft for one apply", () => {
 
   it("gives the draft back when the apply fails after taking it", async () => {
     const { ctx, sets } = fakeCtx(1);
-    const apply = withDraftClaim(async (_input: null, claim) => {
+    const apply = withDraftClaim(async (_input: { ctx: typeof ctx }, claim) => {
       await claim.take(ctx, agentTaskPlannerDrafts, DRAFT);
       throw new Error("the second write failed");
     });
 
-    await expect(apply(null)).rejects.toThrow("the second write failed");
+    await expect(apply({ ctx })).rejects.toThrow("the second write failed");
     expect(sets.map((s) => s.status)).toEqual(["applied", "confirmed"]);
   });
 
   it("leaves a draft alone when the apply failed before taking it", async () => {
     const { ctx, sets } = fakeCtx(1);
-    const apply = withDraftClaim(async () => {
+    const apply = withDraftClaim(async (_input: { ctx: typeof ctx }) => {
       throw new Error("token expired");
     });
-    await expect(apply(null)).rejects.toThrow("token expired");
+    await expect(apply({ ctx })).rejects.toThrow("token expired");
     expect(sets).toEqual([]);
-    void ctx;
   });
 });
