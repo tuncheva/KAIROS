@@ -1,7 +1,15 @@
 import { z } from "zod";
-import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
-import { organizations, organizationMembers, users } from "~/server/db/schema";
-import { eq } from "drizzle-orm";
+import { createTRPCRouter, protectedProcedure, type TRPCContext } from "~/server/api/trpc";
+import {
+  organizations,
+  organizationMembers,
+  projectCollaborators,
+  projects,
+  users,
+} from "~/server/db/schema";
+import { and, eq, inArray, or } from "drizzle-orm";
+import { normalizeEmail } from "~/server/email/verificationCodes";
+import { consumeLookupBudget } from "~/server/orgs/invitePolicy";
 
 export const userRouter = createTRPCRouter({
   
@@ -98,9 +106,18 @@ export const userRouter = createTRPCRouter({
         return null;
       }
 
+      // Named columns, not the whole `organizations` row. That row carries the
+      // permanent `accessCode` — a standing key that joins whoever holds it as a
+      // contributor — and the Stripe customer and subscription ids, and this
+      // procedure answers every member, guests included. Nothing on the client
+      // read either; the code is shown once, to the creator, by `create`.
       const memberships = await ctx.db
         .select({
-          organization: organizations,
+          organization: {
+            id: organizations.id,
+            name: organizations.name,
+            image: organizations.image,
+          },
           role: organizationMembers.role,
           joinedAt: organizationMembers.joinedAt,
           // The eight permission columns are the source of truth for
@@ -147,7 +164,6 @@ export const userRouter = createTRPCRouter({
         organizations: memberships.map((m) => ({
           id: m.organization.id,
           name: m.organization.name,
-          accessCode: m.organization.accessCode,
           role: m.role,
           joinedAt: m.joinedAt,
         })),
@@ -251,20 +267,85 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-    searchByEmail: protectedProcedure
-    .input(z.object({ email: z.string().email() }))
+  /**
+   * The person behind an exact address, for the note-sharing and new-chat
+   * dialogs — but only someone the caller may already know about.
+   *
+   * This answered any signed-in user with the id, name, address and picture of
+   * any account, which made it an oracle for who has a KAIROS account and
+   * ignored "let people find me by email" (`discoverableByEmail`, off by
+   * default). It now follows the rule `organization.lookupInvitee` follows: the
+   * account is shown when its holder turned that setting on, or already works
+   * with the caller — a shared organization or a shared project. Everyone else
+   * gets `null`, the same answer as an address with no account, and every
+   * search spends the same daily lookup budget as the invite dialog.
+   */
+  searchByEmail: protectedProcedure
+    .input(z.object({ email: z.string().trim().email().max(255) }))
     .query(async ({ ctx, input }) => {
-      const [user] = await ctx.db
+      const callerId = ctx.session.user.id;
+      await consumeLookupBudget(callerId);
+
+      const [person] = await ctx.db
         .select({
           id: users.id,
           name: users.name,
           email: users.email,
           image: users.image,
+          discoverable: users.discoverableByEmail,
         })
         .from(users)
-        .where(eq(users.email, input.email))
+        .where(eq(users.email, normalizeEmail(input.email)))
         .limit(1);
 
-      return user ?? null;
+      if (!person) return null;
+
+      const visible =
+        person.id === callerId ||
+        person.discoverable ||
+        (await worksWith(ctx.db, callerId, person.id));
+      if (!visible) return null;
+
+      return { id: person.id, name: person.name, email: person.email, image: person.image };
     }),
 });
+
+/**
+ * Whether two accounts already work together: a shared organization, or a
+ * project both of them own or collaborate on.
+ */
+async function worksWith(db: TRPCContext["db"], a: string, b: string): Promise<boolean> {
+  const orgsOfA = db
+    .select({ id: organizationMembers.organizationId })
+    .from(organizationMembers)
+    .where(eq(organizationMembers.userId, a));
+  const [sharedOrg] = await db
+    .select({ id: organizationMembers.organizationId })
+    .from(organizationMembers)
+    .where(and(eq(organizationMembers.userId, b), inArray(organizationMembers.organizationId, orgsOfA)))
+    .limit(1);
+  if (sharedOrg) return true;
+
+  const projectsOf = (userId: string) =>
+    db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(
+        or(
+          eq(projects.createdById, userId),
+          inArray(
+            projects.id,
+            db
+              .select({ id: projectCollaborators.projectId })
+              .from(projectCollaborators)
+              .where(eq(projectCollaborators.collaboratorId, userId)),
+          ),
+        ),
+      );
+  const [sharedProject] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(inArray(projects.id, projectsOf(a)), inArray(projects.id, projectsOf(b))))
+    .limit(1);
+  return Boolean(sharedProject);
+}

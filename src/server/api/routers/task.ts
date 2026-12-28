@@ -2,8 +2,14 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
-import { assertProjectPermission } from "~/server/api/authz";
-import { tasks, projects, projectCollaborators, taskActivityLog, organizationMembers, users, organizations, events } from "~/server/db/schema";
+import {
+  assertProjectAccess,
+  assertProjectPermission,
+  getProjectAccess,
+  hasOwnerOverride,
+  projectAccessAllows,
+} from "~/server/api/authz";
+import { tasks, projects, taskActivityLog, organizationMembers, users, events } from "~/server/db/schema";
 import { eq, and, desc, sql, isNull, gte, lte, isNotNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { db as Database } from "~/server/db";
@@ -390,32 +396,10 @@ export const taskRouter = createTRPCRouter({
 
       if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
 
-      const isProjectOwner = project.createdById === ctx.session.user.id;
-
-      // Org admins/owner can discard tasks.
-      let isOrgOwnerOrAdmin = false;
-      if (project.organizationId) {
-        const [org] = await ctx.db
-          .select()
-          .from(organizations)
-          .where(eq(organizations.id, project.organizationId));
-
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id),
-            ),
-          );
-
-        const isOrgOwner = org?.createdById === ctx.session.user.id;
-        const isOrgAdmin = membership?.role === "admin";
-        isOrgOwnerOrAdmin = !!isOrgOwner || !!isOrgAdmin;
-      }
-
-      if (!isProjectOwner && !isOrgOwnerOrAdmin) {
+      // The project owner or an org admin/owner — each only while still a member
+      // of the project's organization.
+      const access = await getProjectAccess(ctx, project.id);
+      if (!(await hasOwnerOverride(ctx, access))) {
         throw new TRPCError({ code: "FORBIDDEN", message: "Only the project owner or an org admin can discard tasks" });
       }
 
@@ -447,32 +431,13 @@ export const taskRouter = createTRPCRouter({
 
       if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
 
-      const isProjectOwner = project.createdById === ctx.session.user.id;
-      const isCompleter = task.completedById === ctx.session.user.id;
+      // The completer while they can still reach the project, or the owner/admin
+      // override. Someone removed from the organization is neither.
+      const access = await getProjectAccess(ctx, project.id);
+      const isCompleter =
+        task.completedById === ctx.session.user.id && projectAccessAllows(access, "read");
 
-      let isOrgOwnerOrAdmin = false;
-      if (project.organizationId) {
-        const [org] = await ctx.db
-          .select()
-          .from(organizations)
-          .where(eq(organizations.id, project.organizationId));
-
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id),
-            ),
-          );
-
-        const isOrgOwner = org?.createdById === ctx.session.user.id;
-        const isOrgAdmin = membership?.role === "admin";
-        isOrgOwnerOrAdmin = !!isOrgOwner || !!isOrgAdmin;
-      }
-
-      if (!isCompleter && !isProjectOwner && !isOrgOwnerOrAdmin) {
+      if (!isCompleter && !(await hasOwnerOverride(ctx, access))) {
         throw new TRPCError({ code: "FORBIDDEN", message: "Not allowed to edit this completion note" });
       }
 
@@ -499,43 +464,7 @@ export const taskRouter = createTRPCRouter({
   getByProject: protectedProcedure
     .input(z.object({ projectId: z.number() }))
     .query(async ({ ctx, input }) => {
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.projectId));
-
-      if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-
-      const isOwner = project.createdById === ctx.session.user.id;
-
-      let hasOrgAccess = false;
-      if (project.organizationId) {
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id)
-            )
-          )
-          .limit(1);
-        hasOrgAccess = !!membership;
-      }
-
-      if (!isOwner && !hasOrgAccess) {
-        const [collaboration] = await ctx.db
-          .select()
-          .from(projectCollaborators)
-          .where(
-            and(
-              eq(projectCollaborators.projectId, input.projectId),
-              eq(projectCollaborators.collaboratorId, ctx.session.user.id)
-            )
-          )
-          .limit(1);
-        if (!collaboration) throw new TRPCError({ code: "FORBIDDEN", message: "You don't have access to this project" });
-      }
+      await assertProjectAccess(ctx, input.projectId, "read");
 
       const creatorUsers = alias(users, "creator_users");
       const assigneeUsers = alias(users, "assignee_users");
@@ -585,47 +514,8 @@ export const taskRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Task not found" });
       }
 
-      // Check project access (owner, org member, or collaborator)
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, task.projectId))
-        .limit(1);
-
-      if (!project) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-      }
-
-      const isOwner = project.createdById === ctx.session.user.id;
-
-      let hasOrgAccess = false;
-      if (project.organizationId) {
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id)
-            )
-          )
-          .limit(1);
-        hasOrgAccess = !!membership;
-      }
-
-      const [collab] = await ctx.db
-        .select()
-        .from(projectCollaborators)
-        .where(
-          and(
-            eq(projectCollaborators.projectId, task.projectId),
-            eq(projectCollaborators.collaboratorId, ctx.session.user.id)
-          )
-        )
-        .limit(1);
-      const isCollaborator = !!collab;
-
-      if (!isOwner && !hasOrgAccess && !isCollaborator) {
+      // Project access: owner, org member, or collaborator (`~/server/api/authz`).
+      if (!projectAccessAllows(await getProjectAccess(ctx, task.projectId), "read")) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You don't have access to this task" });
       }
 
@@ -673,45 +563,7 @@ export const taskRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const [project] = await ctx.db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.projectId))
-        .limit(1);
-
-      if (!project) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-      }
-
-      const isOwner = project.createdById === ctx.session.user.id;
-
-      let hasOrgAccess = false;
-      if (project.organizationId) {
-        const [membership] = await ctx.db
-          .select()
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, project.organizationId),
-              eq(organizationMembers.userId, ctx.session.user.id)
-            )
-          )
-          .limit(1);
-        hasOrgAccess = !!membership;
-      }
-
-      const [collaboration] = await ctx.db
-        .select()
-        .from(projectCollaborators)
-        .where(
-          and(
-            eq(projectCollaborators.projectId, input.projectId),
-            eq(projectCollaborators.collaboratorId, ctx.session.user.id)
-          )
-        )
-        .limit(1);
-
-      if (!isOwner && !hasOrgAccess && !collaboration) {
+      if (!projectAccessAllows(await getProjectAccess(ctx, input.projectId), "read")) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You don't have permission to view this project" });
       }
 

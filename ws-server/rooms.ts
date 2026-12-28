@@ -11,9 +11,10 @@
  */
 
 import type { Socket, DefaultEventsMap } from "socket.io";
-import postgres from "postgres";
 
+import { sql } from "./db";
 import { createLogger } from "./logger";
+import { projectJoinRoute } from "./projectAccess";
 
 const log = createLogger("ws:rooms");
 
@@ -33,24 +34,6 @@ export type AuthSocket = Socket<
   DefaultEventsMap,
   WsSocketData
 >;
-
-// This process doesn't import `~/env` (it runs outside the Next build), so it
-// validates for itself rather than silently falling back to a hardcoded
-// localhost connection string — which would mean authorizing room joins against
-// the wrong database.
-const DATABASE_URL = process.env.DATABASE_URL;
-
-if (!DATABASE_URL) {
-  log.error("FATAL: DATABASE_URL is not set; room joins cannot be authorized");
-  process.exit(1);
-}
-
-const sql = postgres(DATABASE_URL, {
-  max: 3,
-  idle_timeout: 20,
-  max_lifetime: 60 * 30,
-  prepare: false,
-});
 
 // ── join:org ─────────────────────────────────────────────────────────
 
@@ -89,66 +72,18 @@ async function handleJoinProject(socket: AuthSocket, projectId: unknown) {
   const userId = socket.data.userId;
 
   try {
-    // Check project exists and get its organizationId.
-    // NOTE ON IDENTIFIERS: this schema mixes naming conventions — most columns
-    // are snake_case, but `projects.createdById` and
-    // `project_collaborators.collaboratorId` are declared in Drizzle without an
-    // explicit column name, so their real column names are camelCase. Raw SQL
-    // here must match exactly; a wrong identifier raises, and the catch blocks
-    // below hard-disconnect the socket.
-    const projectRows = await sql`
-      SELECT "organization_id", "createdById" FROM projects
-      WHERE id = ${pid}
-      LIMIT 1
-    `;
+    // Owner of a personal project, collaborator, or current member of the
+    // project's organization — see `projectAccess.ts`.
+    const via = await projectJoinRoute(sql, userId, pid);
 
-    if (projectRows.length === 0) {
-      log.warn("join:project denied, project not found", { userId, projectId: pid });
+    if (!via) {
+      log.warn("join:project denied", { userId, projectId: pid });
       socket.disconnect(true);
       return;
     }
 
-    const project = projectRows[0]!;
-
-    // Project owner always has access
-    if (project.createdById === userId) {
-      void socket.join(`project:${pid}`);
-      log.debug("join:project ok", { userId, projectId: pid, via: "owner" });
-      return;
-    }
-
-    // Check if user is a project collaborator
-    const collabRows = await sql`
-      SELECT 1 FROM project_collaborators
-      WHERE "project_id" = ${pid}
-        AND "collaboratorId" = ${userId}
-      LIMIT 1
-    `;
-
-    if (collabRows.length > 0) {
-      void socket.join(`project:${pid}`);
-      log.debug("join:project ok", { userId, projectId: pid, via: "collaborator" });
-      return;
-    }
-
-    // If org-scoped project, check org membership
-    if (project.organization_id) {
-      const orgRows = await sql`
-        SELECT 1 FROM organization_members
-        WHERE "organization_id" = ${project.organization_id as string}
-          AND "user_id" = ${userId}
-        LIMIT 1
-      `;
-
-      if (orgRows.length > 0) {
-        void socket.join(`project:${pid}`);
-        log.debug("join:project ok", { userId, projectId: pid, via: "org-member" });
-        return;
-      }
-    }
-
-    log.warn("join:project denied", { userId, projectId: pid });
-    socket.disconnect(true);
+    void socket.join(`project:${pid}`);
+    log.debug("join:project ok", { userId, projectId: pid, via });
   } catch (err) {
     log.error("join:project failed", { err });
     socket.disconnect(true);

@@ -123,8 +123,14 @@ describe("Task Router — Permission Checks", () => {
     expect(taskSource).not.toContain("publicProcedure");
   });
 
-  it("checks project ownership before task creation", () => {
-    expect(taskSource).toContain("createdById === ctx.session.user.id");
+  it("leaves project ownership to the shared rule", () => {
+    // Ownership of an organization project lapses with the membership
+    // (`~/server/api/authz`). The raw `project.createdById === …` comparisons
+    // this test used to require are how a removed member kept discarding tasks
+    // and reading the project; tests/integration/formerMemberAccess.test.ts
+    // covers the behaviour.
+    expect(taskSource).not.toMatch(/project\.createdById\s*[!=]==/);
+    expect(taskSource).toContain("hasOwnerOverride(ctx");
   });
 
   it("delegates authorization to the shared permission helper", () => {

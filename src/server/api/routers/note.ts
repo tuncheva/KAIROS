@@ -13,6 +13,7 @@ import {
 } from "~/server/security/authRateLimit";
 import { getClientIp } from "~/server/http/clientIp";
 import { createLogger } from "~/server/logger";
+import { normalizeEmail } from "~/server/email/verificationCodes";
 import { NOTE_PASSWORD_MESSAGE, NOTE_PASSWORD_PATTERN } from "~/lib/notePassword";
 
 const log = createLogger("note");
@@ -230,10 +231,11 @@ export const noteRouter = createTRPCRouter({
         throw new TRPCError({ code: "FORBIDDEN", message: "You don't own this note." });
       }
 
+      // Accounts are stored with a lower-cased address; match the same way.
       const [targetUser] = await ctx.db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.email, input.email))
+        .where(eq(users.email, normalizeEmail(input.email)))
         .limit(1);
 
       if (!targetUser) {

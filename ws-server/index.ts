@@ -14,8 +14,11 @@ import { createServer } from "node:http";
 import { Server, type DefaultEventsMap } from "socket.io";
 import { verifyWsTicket } from "./auth";
 import { registerRoomHandlers, type WsSocketData } from "./rooms";
-import { onlineUserIds, trackConnect, trackDisconnect } from "./presence";
+import { snapshotFor, trackConnect, trackDisconnect } from "./presence";
+import { createPresenceAudience } from "./audience";
+import { sql } from "./db";
 import { createLogger } from "./logger";
+import { reportRedisErrors, type ErrorEmitter } from "./redisClients";
 import { startScheduler } from "./scheduler";
 
 const log = createLogger("ws");
@@ -25,6 +28,8 @@ const WS_SECRET = process.env.WS_SECRET;
 const REDIS_NATIVE_URL = process.env.REDIS_NATIVE_URL;
 const CORS_ORIGIN =
   process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+
+const presenceAudience = createPresenceAudience(sql);
 
 // ── fatal checks ─────────────────────────────────────────────────────
 
@@ -103,7 +108,7 @@ const io = new Server<
 // ── Optional Redis peer-dependency shapes ────────────────────────────
 
 /** Minimal structural types for the optional `redis` / redis-adapter packages. */
-interface RedisClientLike {
+interface RedisClientLike extends ErrorEmitter {
   connect: () => Promise<unknown>;
   duplicate: () => RedisClientLike;
   pSubscribe: (
@@ -142,15 +147,17 @@ if (REDIS_NATIVE_URL) {
       const adapterMod: unknown = await import("@socket.io/redis-adapter");
       const { createAdapter } = adapterMod as RedisAdapterModuleLike;
 
-      const pubClient = createClient({ url: REDIS_NATIVE_URL });
-      const subClient = pubClient.duplicate();
+      // A client without an `error` listener throws on a dropped connection,
+      // which stopped this process; see `redisClients.ts`.
+      const pubClient = reportRedisErrors(createClient({ url: REDIS_NATIVE_URL }), "pub", log);
+      const subClient = reportRedisErrors(pubClient.duplicate(), "sub", log);
       await Promise.all([pubClient.connect(), subClient.connect()]);
 
       io.adapter(createAdapter(pubClient, subClient));
       log.info("redis adapter enabled for multi-instance scaling");
 
       // App-level Redis subscriber for app->WS fanout
-      const appSubClient = pubClient.duplicate();
+      const appSubClient = reportRedisErrors(pubClient.duplicate(), "app-sub", log);
       await appSubClient.connect();
       await appSubClient.pSubscribe("ws:*", (message: string, channel: string) => {
         try {
@@ -213,13 +220,16 @@ io.on("connection", (socket) => {
   // Register room join/leave handlers (org, project, conversation, typing)
   registerRoomHandlers(socket);
 
-  trackConnect(io, userId);
+  void trackConnect(io, userId, presenceAudience);
 
   /* A client that has just connected has missed every presence broadcast that
      came before it, so it asks for the current picture once on mount rather
-     than starting blank and filling in only as people come and go. */
+     than starting blank and filling in only as people come and go. It hears
+     only about the people it may see — see `audience.ts`. */
   socket.on("presence:query", () => {
-    socket.emit("presence:snapshot", { userIds: onlineUserIds() });
+    void snapshotFor(userId, presenceAudience).then((userIds) => {
+      socket.emit("presence:snapshot", { userIds });
+    });
   });
 
   socket.on("disconnect", (reason: string) => {
