@@ -108,4 +108,16 @@ describe("embeddings on gemini-embedding-2", () => {
 
     expect(isEmbeddingConfigured()).toBe(false);
   });
+
+  /**
+   * The columns are halfvec(2048). Another width passed the client's check
+   * and then failed in Postgres on every search and every write.
+   */
+  it.each(["1024", "768", "3072"])("turns embeddings off at LLM_EMBEDDING_DIMS=%s", async (dims) => {
+    settings.LLM_EMBEDDING_DIMS = dims;
+
+    expect(isEmbeddingConfigured()).toBe(false);
+    expect(await embedTexts(["Бюджет"], "query")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

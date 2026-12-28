@@ -80,6 +80,8 @@ const MATRYOSHKA_MODELS = /^(?:models\/)?(?:gemini-embedding-|text-embedding-3-|
 
 /** Logged once: an endpoint that ignores `dimensions` would say so on every batch. */
 let warnedCut = false;
+/** Logged once: the config is read on every search and every sweep tick. */
+let warnedWidth = false;
 
 function getEmbeddingConfig(): {
   baseUrl: string;
@@ -100,11 +102,24 @@ function getEmbeddingConfig(): {
 
   if (!baseUrl || !apiKey) return null;
   const dims = Number(env.LLM_EMBEDDING_DIMS ?? String(DEFAULT_EMBEDDING_DIMS));
+  // The columns are fixed at this width. Any other width passed the check
+  // below and then failed in Postgres (`different halfvec dimensions`) on
+  // every search and every write, so it switches embeddings off instead.
+  if (dims !== DEFAULT_EMBEDDING_DIMS) {
+    if (!warnedWidth) {
+      warnedWidth = true;
+      log.warn("LLM_EMBEDDING_DIMS does not match the embedding columns; embeddings are off", {
+        configured: env.LLM_EMBEDDING_DIMS,
+        columns: DEFAULT_EMBEDDING_DIMS,
+      });
+    }
+    return null;
+  }
   return {
     baseUrl,
     apiKey,
     model,
-    dims: Number.isInteger(dims) && dims > 0 ? dims : DEFAULT_EMBEDDING_DIMS,
+    dims,
     // Off by default: either way of saying it is specific to a model family.
     inputType: inputTypeMode(env.LLM_EMBEDDING_INPUT_TYPE),
   };
