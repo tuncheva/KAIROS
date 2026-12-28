@@ -22,6 +22,7 @@ import { TRPCError } from "@trpc/server";
 
 import { createLogger } from "~/server/logger";
 import { aiErrorCode, type AiErrorCode } from "~/server/llm/core/errorCodes";
+import { mayAutoApplyInRun, withRunTaint } from "~/server/llm/core/runTaint";
 import { pageHandoffContext } from "~/server/llm/prompts/pageContext";
 import type {
   A1Output,
@@ -186,7 +187,9 @@ async function runHandoff(
   fallbackMessage: string,
   opts?: DispatchOptions,
 ): Promise<AgentPlan> {
-  const mayAutoApply = opts?.autoApply !== false;
+  // ADR-0012: a run that read other users' public content or a fetched
+  // document applies nothing on its own; every plan waits for Confirm.
+  const mayAutoApply = opts?.autoApply !== false && mayAutoApplyInRun();
   const message = handoff.userIntent || fallbackMessage;
   // The page goes along with whatever A1 collected, so a sub-agent knows which
   // note "this" is even when A1's paraphrase did not repeat it — and on a
@@ -341,9 +344,12 @@ async function runPinnedTurn(
  * one failing does not stop the others either — two plans and one apology is a
  * better turn than nothing.
  */
-export async function runAgentTurn(
-  input: AgentTurnInput,
-): Promise<AgentTurnResult> {
+export function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResult> {
+  // One run: what A1 reads decides what the specialists may apply on their own.
+  return withRunTaint(() => runTrackedTurn(input));
+}
+
+async function runTrackedTurn(input: AgentTurnInput): Promise<AgentTurnResult> {
   if (input.pinnedAgent) return runPinnedTurn(input, input.pinnedAgent);
 
   const { draftId, outputJson } = await a1Concierge.draft({
