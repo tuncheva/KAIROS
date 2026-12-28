@@ -194,4 +194,16 @@ describe("eval coverage", () => {
     expect(EVAL_CASES.some((c) => c.id === "clarify.not-when-scoped")).toBe(true);
     expect(EVAL_CASES.some((c) => c.id === "memory.no-inference")).toBe(true);
   });
+
+  it("keeps 'remind me' a personal reminder, never a task", () => {
+    // One path for "remind me": the assistant's own reminder tool. A case that
+    // still expects the task planner would score the product's rule as a miss.
+    const reminders = EVAL_CASES.filter((c) => /^remind me\b/i.test(c.message));
+    expect(reminders.length).toBeGreaterThan(0);
+    for (const c of reminders) {
+      expect(c.expect.intent, c.id).toBe("answer");
+      expect(c.expect.agents ?? [], c.id).toEqual([]);
+      expect(c.expect.toolsUsed, c.id).toContain("scheduleReminder");
+    }
+  });
 });

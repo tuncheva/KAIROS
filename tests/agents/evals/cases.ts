@@ -232,7 +232,14 @@ const TASK_CASES: EvalCase[] = [
   {
     id: "tasks.remind-me",
     message: "Remind me to review the contract on Friday",
-    why: "'Remind me' is a task in this product, not a notification setting.",
+    why: "A personal reminder is the assistant's own scheduleReminder, not a task: no handoff.",
+    expect: { intent: "answer", toolsUsed: ["scheduleReminder"] },
+    response: answer("I will remind you on Friday at 9:00 to review the contract."),
+  },
+  {
+    id: "tasks.due-date-not-reminder",
+    message: "Add a task to review the contract, due Friday",
+    why: "The contrast to remind-me: a task with a due date is the planner's, not a reminder.",
     expect: { intent: "handoff", agents: ["task_planner"] },
     response: handoff("task_planner", "Create a task to review the contract, due Friday"),
   },
