@@ -885,5 +885,85 @@ describe("ProjectIntelligenceChat", () => {
     expect(screen.getByText(/Added the release checklist/)).toBeInTheDocument();
     expect(screen.queryByText("Confirm Task Plan")).not.toBeInTheDocument();
   });
+
+  /* ---- Several plans in one turn ---- */
+
+  it("gives every plan of a turn its own message, and says which handoff failed", async () => {
+    const taskPlan = {
+      agentId: "task_planner",
+      scope: { projectId: 1 },
+      summary: "Added the release checklist.",
+      creates: [{ title: "Release checklist", priority: "medium", clientRequestId: "c1-request" }],
+      updates: [],
+      statusChanges: [],
+      deletes: [],
+      comments: [],
+      dependencies: [],
+      risks: [],
+      questionsForUser: [],
+    };
+    const orgPlan = {
+      summary: "Promoting Ivan to admin.",
+      roleChanges: [
+        {
+          organizationId: 1,
+          targetUserId: "u_ivan",
+          targetName: "Ivan Petrov",
+          currentRole: "member",
+          newRole: "admin",
+          rationale: "He runs the theatre programme.",
+        },
+      ],
+      permissionChanges: [],
+      removals: [],
+      invites: [],
+      warnings: [],
+      questions: [],
+    };
+    const plans = [
+      { kind: "org", draftId: "draft_org", plan: orgPlan },
+      // Applied on its own: before, a second plan had no receipt and no Undo.
+      { kind: "tasks", draftId: "draft_auto", plan: taskPlan, autoApplied: { changed: 1 } },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      mockAgentStream([
+        ["start", { conversationId: "conv_multi" }],
+        [
+          "result",
+          {
+            draftId: "draft_a1",
+            conversationId: "conv_multi",
+            latencyMs: 10,
+            a1: {
+              intent: { type: "handoff" },
+              handoffs: [
+                { targetAgent: "org_admin", userIntent: "make Ivan an admin" },
+                { targetAgent: "task_planner", userIntent: "add a release checklist" },
+                { targetAgent: "events_publisher", userIntent: "schedule the kickoff" },
+              ],
+            },
+            plan: plans[0],
+            plans,
+            handoffErrors: [{ agent: "events_publisher", code: "AI_UNAVAILABLE" }],
+          },
+        ],
+      ]),
+    );
+
+    const user = userEvent.setup();
+    render(<ProjectIntelligenceChat />);
+    await user.type(screen.getByPlaceholderText(/Message KAIROS AI/), "three things");
+    await user.click(screen.getByText("Send"));
+
+    // The first plan, as before.
+    expect(await screen.findByText("Ivan Petrov")).toBeInTheDocument();
+    expect(screen.getByText("Confirm org changes")).toBeInTheDocument();
+    // The second one, with its receipt and its Undo.
+    expect(screen.getByText(/saved 1 change without asking/)).toBeInTheDocument();
+    expect(screen.getByText(/Added the release checklist/)).toBeInTheDocument();
+    // And the third, which failed beside two that worked.
+    expect(screen.getByText(/could not finish: The AI assistant is temporarily unavailable/)).toBeInTheDocument();
+  });
 });
 
