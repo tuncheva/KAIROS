@@ -93,9 +93,7 @@ const requiredHomeKeys = [
   "footerEvents",
   "footerAbout",
   "footerContact",
-  "footerCareers",
   "footerPrivacy",
-  "footerTerms",
   "footerSecurity",
   "aboutKairos",
 ];

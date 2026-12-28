@@ -15,8 +15,8 @@ export const metadata = {
 /**
  * The public pricing page.
  *
- * Not built on `StaticPage`, which is a shell for single-paragraph stubs. This
- * one has three columns and a live price toggle.
+ * Not built on `MarketingShell`, which frames text pages. This one has three
+ * columns and a live price toggle.
  *
  * The session is read here so the table can point its buttons somewhere that
  * works: a signed-out visitor needs sign-in, a signed-in one needs the billing

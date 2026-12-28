@@ -13,6 +13,8 @@
  * avatar in the app unreachable without a mouse.
  */
 
+import { useTranslations } from "next-intl";
+
 import { useProfilePeek } from "./ProfilePeekProvider";
 
 export function ProfileLink({
@@ -29,6 +31,7 @@ export function ProfileLink({
   children: React.ReactNode;
 }) {
   const { openProfile } = useProfilePeek();
+  const t = useTranslations("profile");
 
   if (!userId) return <>{children}</>;
 
@@ -42,7 +45,7 @@ export function ProfileLink({
         event.preventDefault();
         openProfile(userId);
       }}
-      aria-label={name ? `View ${name}'s profile` : "View profile"}
+      aria-label={name ? t("viewProfileOf", { name }) : t("viewProfile")}
       className={`cursor-pointer rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-accent-primary ${className}`}
     >
       {children}

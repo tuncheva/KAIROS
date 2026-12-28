@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "~/trpc/react";
 import Image from "next/image";
 import { useTranslations } from "next-intl";
+import { locales } from "~/i18n/locales";
 
 import { ModalDismiss, useModalBehavior } from "~/components/ui/Modal";
 
@@ -645,8 +646,6 @@ export function SignInModal({
         </span>
         <span>
           {t("signUp.agreeTerms")}{" "}
-          <a href="/terms" className="text-accent-primary underline underline-offset-2">{t("signUp.termsOfService")}</a>{" "}
-          {t("signUp.and")}{" "}
           <a href="/privacy" className="text-accent-primary underline underline-offset-2">{t("signUp.privacyPolicy")}</a>.
         </span>
       </label>
@@ -920,7 +919,8 @@ export function SignInModal({
           <div className="relative flex gap-9">
             {[
               { n: "3", label: t("brand.statWorkspaces"), accent: false },
-              { n: "5", label: t("brand.statLanguages"), accent: false },
+              // The languages offered, not every message file on disk.
+              { n: String(locales.length), label: t("brand.statLanguages"), accent: false },
               { n: "1", label: t("brand.statOnePlace"), accent: true },
             ].map((s) => (
               <div key={s.label}>

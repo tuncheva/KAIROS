@@ -18,7 +18,7 @@ import { buildSinglePrompt, PROPOSING_SECTION, SECTION } from "./systems/singleP
 import { ruleAnchor, SINGLE_RULES } from "./systems/singleRules";
 
 const PACK: A1ContextPack = {
-  session: { userId: "u-desi", email: null, name: "Деси Петрова", activeOrganizationId: 1 },
+  session: { userId: "u-desi", name: "Деси Петрова", activeOrganizationId: 1 },
   projects: [{ id: 4, title: "Фестивал на науката 2027", status: "active" }],
   scopedProjectId: null,
   locale: "bg",

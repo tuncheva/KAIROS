@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -38,7 +38,31 @@ describe("OnboardingSheet", () => {
     await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: "Contact" }));
+    expect(screen.getByText("Team support")).toBeInTheDocument();
+  });
+
+  /* The address used to be a personal mailbox written into the message files.
+     It is the deployment's now, from NEXT_PUBLIC_AUTHOR_EMAIL. */
+  it("shows the configured contact address, and no email row without one", async () => {
+    const user = userEvent.setup();
+
+    vi.stubEnv("NEXT_PUBLIC_AUTHOR_EMAIL", "team@example.org");
+    const { unmount } = render(<OnboardingSheet />);
+    openOnboarding();
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Contact" }));
     expect(screen.getByText("Email")).toBeInTheDocument();
+    expect(screen.getByText(/team@example\.org — for anything/)).toBeInTheDocument();
+    unmount();
+
+    vi.stubEnv("NEXT_PUBLIC_AUTHOR_EMAIL", "");
+    render(<OnboardingSheet />);
+    openOnboarding();
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Contact" }));
+    expect(screen.queryByText("Email")).toBeNull();
+    expect(screen.queryByText(/@/)).toBeNull();
+    vi.unstubAllEnvs();
   });
 
   it("dismisses on close", async () => {

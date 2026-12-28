@@ -199,9 +199,9 @@ export function workspaceTotals(rows: ProjectRow[]): WorkspaceTotals {
 /* ------------------------------------------------------------------ timeline */
 
 /**
- * What a timeline entry is about. The activity log records task mutations only,
- * so these four are the whole vocabulary — there is no comment or file stream
- * to filter on, and offering those tabs would have shown four empty ones.
+ * What a timeline entry is about. The activity log records task mutations and
+ * comments, so these four are the whole vocabulary: comments and completion
+ * notes are both "note", and there is no file stream to filter on.
  */
 export type EventKind = "task" | "status" | "note" | "due";
 
@@ -283,6 +283,14 @@ export function toTimelineEvent(row: ActivityRow, fallbackActor: string): Timeli
     detail = row.newValue?.trim() ?? "";
   } else if (row.action === "deleted") {
     verb = "deleted";
+  } else if (row.action === "comment_added") {
+    // A comment is something said about the task, like a completion note, so
+    // it sits under the same filter.
+    kind = "note";
+    verb = "commented";
+    detail = row.newValue?.trim() ?? "";
+  } else if (row.action === "comment_deleted") {
+    verb = "uncommented";
   }
 
   return {

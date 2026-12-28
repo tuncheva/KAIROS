@@ -416,24 +416,31 @@ export const profileRouter = createTRPCRouter({
       if (ranked.length === 0) return [];
 
       /* Only now fetch the people, and only those still accepting followers. */
-      const candidates = await ctx.db
-        .select({
-          id: users.id,
-          name: users.name,
-          image: users.image,
-          upcomingHosted: sql<number>`(SELECT count(*) FROM ${events} WHERE ${events.createdById} = ${users.id} AND ${events.eventDate} >= now())`.mapWith(
-            Number,
-          ),
-        })
-        .from(users)
-        .where(
-          and(
-            inArray(users.id, ranked.map((row) => row.id)),
-            eq(users.allowFollowers, true),
-          ),
-        );
+      const rankedIds = ranked.map((row) => row.id);
+      const [candidates, hostedCounts] = await Promise.all([
+        ctx.db
+          .select({ id: users.id, name: users.name, image: users.image })
+          .from(users)
+          .where(and(inArray(users.id, rankedIds), eq(users.allowFollowers, true))),
+        /* A separate grouped query, not a correlated subquery in the select
+           above: drizzle writes the columns of a one-table query without their
+           table name, so `event."createdById" = user.id` came out as
+           `"createdById" = "id"` — the event's own integer id — and Postgres
+           refused the comparison every time there was a candidate. */
+        ctx.db
+          .select({ id: events.createdById, n: sql<number>`count(*)`.mapWith(Number) })
+          .from(events)
+          .where(and(inArray(events.createdById, rankedIds), gte(events.eventDate, new Date())))
+          .groupBy(events.createdById),
+      ]);
 
-      const byId = new Map(candidates.map((person) => [person.id, person]));
+      const upcomingById = new Map(hostedCounts.map((row) => [row.id, row.n]));
+      const byId = new Map(
+        candidates.map((person) => [
+          person.id,
+          { ...person, upcomingHosted: upcomingById.get(person.id) ?? 0 },
+        ]),
+      );
 
       return ranked
         .filter((row) => byId.has(row.id))

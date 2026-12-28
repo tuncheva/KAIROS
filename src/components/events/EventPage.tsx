@@ -45,8 +45,9 @@ import {
   formatTimeRange,
   isPast as isEventPast,
   placeLine,
-  regionLabel,
+  regionLabel as englishRegionLabel,
 } from "~/components/publish/feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import {
   InfoToast,
   PersonAvatar,
@@ -75,6 +76,7 @@ const REMINDER_CHOICES = [30, 60, 180, 1440, 4320] as const;
 type RsvpStatus = "going" | "maybe" | "not_going";
 
 export function EventPage({ eventId }: { eventId: number }) {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const locale = useLocale();
   const utils = api.useUtils();
@@ -138,7 +140,7 @@ export function EventPage({ eventId }: { eventId: number }) {
   const past = isEventPast(event);
   // Every region is a Bulgarian town; naming the country stops "Ruse" or "Pleven"
   // matching somewhere else when the host left the address blank.
-  const mapQuery = [event.venue, event.address, regionLabel(event.region), "Bulgaria"]
+  const mapQuery = [event.venue, event.address, englishRegionLabel(event.region), "Bulgaria"]
     .filter(Boolean)
     .join(", ");
   const left =

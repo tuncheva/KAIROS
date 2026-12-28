@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { MAX_PDF_SIZE, MAX_PDF_SIZE_MB } from "~/lib/pdf";
 import { useDateFormat } from "~/hooks/useDateFormat";
 import { toTimelineEvent, type ActivityRow } from "./projectsData";
+import { TaskComments } from "./TaskComments";
 
 import { api } from "~/trpc/react";
 import { useToast } from "~/components/providers/ToastProvider";
@@ -686,6 +687,7 @@ export function TaskDrawer({
                   )}
                 </Field>
               )}
+              {editing && task && <TaskComments taskId={task.id} />}
               {editing && task && <TaskHistory taskId={task.id} />}
               <span className="h-6 flex-none" />
             </div>

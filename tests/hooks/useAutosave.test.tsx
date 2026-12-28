@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 
-import { useAutosave } from "~/components/notes/useAutosave";
+import { noteAutosaveKey, useAutosave } from "~/components/notes/useAutosave";
 
 interface Snapshot {
   noteId: number | null;
@@ -9,7 +9,11 @@ interface Snapshot {
   content: string;
 }
 
-const snapshot = (noteId: number | null, content: string, title = ""): Snapshot => ({
+const snapshot = (
+  noteId: number | null,
+  content: string,
+  title = "",
+): Snapshot => ({
   noteId,
   title,
   content,
@@ -37,7 +41,11 @@ describe("useAutosave", () => {
     vi.useRealTimers();
   });
 
-  const setup = (initial: { value: Snapshot; baseline: Snapshot; enabled?: boolean }) =>
+  const setup = (initial: {
+    value: Snapshot;
+    baseline: Snapshot;
+    enabled?: boolean;
+  }) =>
     renderHook(
       (props: { value: Snapshot; baseline: Snapshot; enabled?: boolean }) =>
         useAutosave({
@@ -94,7 +102,10 @@ describe("useAutosave", () => {
   });
 
   it("flush writes immediately, without waiting out the debounce", async () => {
-    const { result } = setup({ value: snapshot(1, "typed"), baseline: snapshot(1, "") });
+    const { result } = setup({
+      value: snapshot(1, "typed"),
+      baseline: snapshot(1, ""),
+    });
 
     await act(async () => {
       await result.current.flush();
@@ -123,10 +134,16 @@ describe("useAutosave", () => {
   it("writes a pending edit under the note it was typed into, not the one opened next", async () => {
     /* The failure this guards against: click another note mid-sentence and the
        half-typed paragraph is written over whatever you just opened. */
-    const { rerender } = setup({ value: snapshot(1, "note one, edited"), baseline: snapshot(1, "note one") });
+    const { rerender } = setup({
+      value: snapshot(1, "note one, edited"),
+      baseline: snapshot(1, "note one"),
+    });
 
     // Straight to note 2 — no pause, so the debounce never fired for note 1.
-    rerender({ value: snapshot(2, "note two"), baseline: snapshot(2, "note two") });
+    rerender({
+      value: snapshot(2, "note two"),
+      baseline: snapshot(2, "note two"),
+    });
     await act(async () => {
       vi.advanceTimersByTime(0);
     });
@@ -142,7 +159,10 @@ describe("useAutosave", () => {
   });
 
   it("rebases on the note it moves to, so an untouched note is never rewritten", async () => {
-    const { rerender, result } = setup({ value: snapshot(1, "same"), baseline: snapshot(1, "same") });
+    const { rerender, result } = setup({
+      value: snapshot(1, "same"),
+      baseline: snapshot(1, "same"),
+    });
 
     rerender({ value: snapshot(2, "other"), baseline: snapshot(2, "other") });
     await act(async () => {
@@ -154,21 +174,30 @@ describe("useAutosave", () => {
   });
 
   it("clears the saved indicator when the note changes", async () => {
-    const { rerender, result } = setup({ value: snapshot(1, "typed"), baseline: snapshot(1, "") });
+    const { rerender, result } = setup({
+      value: snapshot(1, "typed"),
+      baseline: snapshot(1, ""),
+    });
 
     await act(async () => {
       vi.advanceTimersByTime(800);
     });
     expect(result.current.status).toBe("saved");
 
-    rerender({ value: snapshot(2, "untouched"), baseline: snapshot(2, "untouched") });
+    rerender({
+      value: snapshot(2, "untouched"),
+      baseline: snapshot(2, "untouched"),
+    });
     expect(result.current.status).toBe("idle");
     expect(result.current.savedAt).toBeNull();
   });
 
   it("reports a failed write instead of pretending it landed", async () => {
     onSave = () => Promise.reject(new Error("locked"));
-    const { result } = setup({ value: snapshot(1, "typed"), baseline: snapshot(1, "") });
+    const { result } = setup({
+      value: snapshot(1, "typed"),
+      baseline: snapshot(1, ""),
+    });
 
     await act(async () => {
       vi.advanceTimersByTime(800);
@@ -188,7 +217,10 @@ describe("useAutosave", () => {
     };
 
     const baseline = snapshot(1, "");
-    const { rerender, result } = setup({ value: snapshot(1, "first"), baseline });
+    const { rerender, result } = setup({
+      value: snapshot(1, "first"),
+      baseline,
+    });
 
     await act(async () => {
       vi.advanceTimersByTime(800);
@@ -202,5 +234,117 @@ describe("useAutosave", () => {
     });
 
     expect(result.current.status).toBe("dirty");
+  });
+});
+
+/**
+ * Opening a locked note is not an edit. The editor is disabled while locked;
+ * unlocking hands it the decrypted text, and that used to be compared with the
+ * locked baseline and written back — bumping "edited" and re-encrypting the
+ * note on every read. NotePage keys the autosave on the unlock, so the hook
+ * rebases onto the decrypted copy.
+ */
+describe("unlocking a locked note", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("writes nothing and shows nothing unsaved", async () => {
+    const saved: Snapshot[] = [];
+    const onSave = (value: Snapshot) => {
+      saved.push(value);
+      return Promise.resolve();
+    };
+    const { rerender, result } = renderHook(
+      (props: { value: Snapshot; baseline: Snapshot; unlocked: boolean }) =>
+        useAutosave({
+          value: props.value,
+          baseline: props.baseline,
+          keyId: noteAutosaveKey(false, 4, props.unlocked),
+          enabled: props.unlocked,
+          delay: 800,
+          onSave,
+        }),
+      {
+        initialProps: {
+          value: snapshot(4, "", "Codes"),
+          baseline: snapshot(4, "", "Codes"),
+          unlocked: false,
+        },
+      },
+    );
+
+    // The render that unlocks: the baseline already holds the decrypted text,
+    // the editor's own state catches up in the render after.
+    rerender({
+      value: snapshot(4, "", "Codes"),
+      baseline: snapshot(4, "secret", "Codes"),
+      unlocked: true,
+    });
+    rerender({
+      value: snapshot(4, "secret", "Codes"),
+      baseline: snapshot(4, "secret", "Codes"),
+      unlocked: true,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(saved).toEqual([]);
+    expect(result.current.status).toBe("idle");
+  });
+
+  it("still writes an edit made after unlocking", async () => {
+    const saved: Snapshot[] = [];
+    const onSave = (value: Snapshot) => {
+      saved.push(value);
+      return Promise.resolve();
+    };
+    const { rerender } = renderHook(
+      (props: { value: Snapshot; baseline: Snapshot; unlocked: boolean }) =>
+        useAutosave({
+          value: props.value,
+          baseline: props.baseline,
+          keyId: noteAutosaveKey(false, 4, props.unlocked),
+          enabled: props.unlocked,
+          delay: 800,
+          onSave,
+        }),
+      {
+        initialProps: {
+          value: snapshot(4, ""),
+          baseline: snapshot(4, ""),
+          unlocked: false,
+        },
+      },
+    );
+
+    rerender({
+      value: snapshot(4, "secret"),
+      baseline: snapshot(4, "secret"),
+      unlocked: true,
+    });
+    rerender({
+      value: snapshot(4, "secret, edited"),
+      baseline: snapshot(4, "secret"),
+      unlocked: true,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(800);
+    });
+
+    expect(saved).toEqual([snapshot(4, "secret, edited")]);
+  });
+
+  it("keys drafts, notes and unlocked notes apart", () => {
+    expect(noteAutosaveKey(true, 4, false)).toBe("draft");
+    expect(noteAutosaveKey(false, null, false)).toBeNull();
+    expect(noteAutosaveKey(false, 4, false)).toBe("4");
+    expect(noteAutosaveKey(false, 4, true)).toBe("4:unlocked");
   });
 });

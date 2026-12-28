@@ -30,7 +30,7 @@ import { AlertCircle, ArrowLeft, BookOpen, CalendarDays, Check, CloudOff, FileTe
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "./Menu";
 import { toNotePassword } from "~/lib/notePassword";
 import { LockGate } from "./LockGate";
-import { useAutosave, type SaveStatus } from "./useAutosave";
+import { noteAutosaveKey, useAutosave, type SaveStatus } from "./useAutosave";
 import {
   Badge,
   BTN_ACCENT,
@@ -197,7 +197,7 @@ export function NotePage({
   const autosave = useAutosave({
     value: snapshot,
     baseline,
-    keyId: isDraft ? "draft" : (note?.id ?? null),
+    keyId: noteAutosaveKey(isDraft, note?.id, unlockedContent !== undefined),
     /* A draft only becomes a note once it has a body — `note.create` requires
        one, and an empty page you clicked away from is not a note. */
     enabled: isDraft ? content.trim().length > 0 : !readOnly && note !== null,

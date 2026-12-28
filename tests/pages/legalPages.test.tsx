@@ -28,7 +28,7 @@ describe("marketing routes are publicly reachable", () => {
   const proxy = readSrc("proxy.ts");
   const publicPaths = /const PUBLIC_PATHS = new Set\(\[([\s\S]*?)\]\)/.exec(proxy)?.[1] ?? "";
 
-  it.each(["/privacy", "/terms", "/security", "/about", "/contact", "/careers"])(
+  it.each(["/privacy", "/security", "/about", "/contact"])(
     "%s is in PUBLIC_PATHS",
     (route) => {
       expect(publicPaths).toContain(`"${route}"`);

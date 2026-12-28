@@ -62,9 +62,9 @@ import {
   isPast as isEventPast,
   placeLine,
   placesLeft,
-  regionLabel,
   type FeedEventForViewer,
 } from "./feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import {
   useOptimisticDelete,
   useOptimisticLike,
@@ -101,6 +101,7 @@ const RSVP_OPTIONS: { status: RsvpStatus; key: "going" | "maybe" | "cantGo" }[] 
 const NEARLY_FULL = 10;
 
 export function EventCard({ event }: { event: FeedEventForViewer }) {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const locale = useLocale();
   const router = useRouter();

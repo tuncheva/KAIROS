@@ -251,9 +251,7 @@
     "footerEvents": "Eventos",
     "footerAbout": "Acerca de",
     "footerContact": "Contacto",
-    "footerCareers": "Empleo",
     "footerPrivacy": "Privacidad",
-    "footerTerms": "Términos",
     "footerSecurity": "Seguridad",
     "aboutKairos": "Acerca de Kairos: primeros pasos, preguntas frecuentes y contacto"
   },
@@ -1847,7 +1845,7 @@
     "contact": {
       "email": {
         "label": "Correo",
-        "body": "madebykairos@gmail.com: para lo que sea, leemos cada mensaje."
+        "body": "{email}: para lo que sea, leemos cada mensaje."
       },
       "chat": {
         "label": "Chat en la app",

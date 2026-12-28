@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import { useModalBehavior, ModalDismiss } from "~/components/ui/Modal";
 import { modalExitMs } from "~/components/ui/modalExit";
 import { KairosMark } from "~/components/layout/KairosMark";
+import { currentAuthor } from "~/content/author";
 import {
   ChevronDown,
   LayoutDashboard,
@@ -298,11 +299,16 @@ const CONTACT = [
 
 function Contact() {
   const t = useTranslations("onboardingSheet");
+  /* The address is the deployment's, from NEXT_PUBLIC_AUTHOR_EMAIL — never one
+     written into the repo. Without it the email row is left out rather than
+     shown with a blank where the address should be. */
+  const email = currentAuthor().email;
+  const items = CONTACT.filter(({ key }) => key !== "contact.email" || email !== null);
 
   return (
     <div className="space-y-4">
       <div className="space-y-3">
-        {CONTACT.map(({ icon: Icon, key }) => (
+        {items.map(({ icon: Icon, key }) => (
           <div
             key={key}
             className="flex items-start gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4"
@@ -312,7 +318,9 @@ function Contact() {
             </span>
             <div>
               <p className="text-sm font-medium text-fg-primary">{t(`${key}.label`)}</p>
-              <p className="mt-1 text-sm leading-relaxed text-fg-secondary">{t(`${key}.body`)}</p>
+              <p className="mt-1 text-sm leading-relaxed text-fg-secondary">
+                {t(`${key}.body`, { email: email ?? "" })}
+              </p>
             </div>
           </div>
         ))}

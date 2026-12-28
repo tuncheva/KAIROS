@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { signIn } from "next-auth/react";
 import { SignInModal } from "~/components/auth/SignInModal";
+import { locales } from "~/i18n/locales";
 
 describe("SignInModal", () => {
   const defaultProps = {
@@ -140,11 +141,23 @@ describe("SignInModal", () => {
     expect(screen.getByText("Welcome back")).toBeInTheDocument();
   });
 
-  it("renders terms and privacy notice", async () => {
+  it("counts only the languages it offers", () => {
+    const { container } = render(<SignInModal {...defaultProps} />);
+    const label = [...container.querySelectorAll("div")].find(
+      (d) => d.textContent === "Languages",
+    );
+    expect(label?.previousElementSibling?.textContent).toBe(String(locales.length));
+    expect(locales.length).toBe(2);
+  });
+
+  // There are no terms of service to agree to, so the consent line points at
+  // the privacy policy alone; it used to link a /terms page that was a stub.
+  it("renders the privacy notice and no link to terms", async () => {
     const user = userEvent.setup();
-    render(<SignInModal {...defaultProps} />);
+    const { container } = render(<SignInModal {...defaultProps} />);
     await user.click(screen.getByRole("button", { name: "Sign up" }));
-    expect(screen.getByText(/Terms of Service/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Privacy policy/i })).toHaveAttribute("href", "/privacy");
+    expect(container.querySelector('a[href="/terms"]')).toBeNull();
   });
 
   /**

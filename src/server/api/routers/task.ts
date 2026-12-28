@@ -9,7 +9,7 @@ import {
   hasOwnerOverride,
   projectAccessAllows,
 } from "~/server/api/authz";
-import { tasks, projects, taskActivityLog, organizationMembers, users, events } from "~/server/db/schema";
+import { tasks, projects, projectCollaborators, taskActivityLog, taskComments, organizationMembers, users, organizations, events } from "~/server/db/schema";
 import { eq, and, desc, sql, isNull, gte, lte, isNotNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { db as Database } from "~/server/db";
@@ -20,6 +20,22 @@ import {
   notifyTaskDetailsChanged,
   notifyTaskStatusChanged,
 } from "~/server/notifications/workNotices";
+import { notify } from "~/server/notifications/dispatch";
+import { assertAssignable } from "~/server/api/assignees";
+
+/** Longest comment a person can post, matching the completion note. */
+export const TASK_COMMENT_MAX_LENGTH = 2000;
+
+/** Load the project a task belongs to, or throw NOT_FOUND. */
+async function taskProjectId(db: typeof Database, taskId: number): Promise<{ projectId: number; title: string; assignedToId: string | null }> {
+  const [task] = await db
+    .select({ projectId: tasks.projectId, title: tasks.title, assignedToId: tasks.assignedToId })
+    .from(tasks)
+    .where(eq(tasks.id, taskId))
+    .limit(1);
+  if (!task) throw new TRPCError({ code: "NOT_FOUND", message: "Task not found" });
+  return task;
+}
 
 /**
  * Check that `parentTaskId` may hold subtasks in `projectId`.
@@ -88,6 +104,7 @@ export const taskRouter = createTRPCRouter({
       // This replaces ~40 lines of inline checks that were copy-pasted into four
       // mutations in this file and had drifted apart; see `~/server/api/authz`.
       await assertProjectPermission(ctx, input.projectId, "canAssignTasks");
+      await assertAssignable(ctx.db, input.projectId, input.assignedToId);
 
       if (input.parentTaskId !== undefined) {
         await assertValidParent(ctx.db, input.projectId, input.parentTaskId);
@@ -130,6 +147,13 @@ export const taskRouter = createTRPCRouter({
           priority: input.priority,
           dueDate: input.dueDate,
           status: input.status,
+          /* Created straight into "Done" is a finish like any other. Without the
+             stamp `updateStatus` writes, /progress credits it to
+             `coalesce(completedById, lastEditedById)` — nobody — and it counts
+             on no one's record. */
+          ...(input.status === "completed"
+            ? { completedAt: new Date(), completedById: ctx.session.user.id }
+            : {}),
           createdById: ctx.session.user.id,
           orderIndex: nextOrderIndex,
           clientRequestId: input.clientRequestId,
@@ -266,6 +290,9 @@ export const taskRouter = createTRPCRouter({
       }
 
       await assertProjectPermission(ctx, task.projectId, "canEditProjects");
+      if (input.assignedToId && input.assignedToId !== task.assignedToId) {
+        await assertAssignable(ctx.db, task.projectId, input.assignedToId);
+      }
 
       const parentChanged =
         input.parentTaskId !== undefined && input.parentTaskId !== task.parentTaskId;
@@ -456,6 +483,119 @@ export const taskRouter = createTRPCRouter({
         userId: ctx.session.user.id,
         action: "completion_note_set",
         newValue: input.completionNote ?? "",
+      });
+
+      return { success: true };
+    }),
+
+  /**
+   * The comments on a task, oldest first, as a conversation reads.
+   *
+   * Anyone who can see the project can read them — the same rule as the task
+   * itself. `canDelete` is the server's answer, so the list never shows a
+   * delete control that would be refused: the author may delete their own
+   * comment, and the project owner may delete any.
+   */
+  listComments: protectedProcedure
+    .input(z.object({ taskId: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      const task = await taskProjectId(ctx.db, input.taskId);
+      const project = await assertProjectAccess(ctx, task.projectId, "read");
+      const me = ctx.session.user.id;
+      const isProjectOwner = project.createdById === me;
+
+      const rows = await ctx.db
+        .select({
+          id: taskComments.id,
+          content: taskComments.content,
+          createdAt: taskComments.createdAt,
+          author: { id: users.id, name: users.name, image: users.image },
+        })
+        .from(taskComments)
+        .leftJoin(users, eq(taskComments.createdById, users.id))
+        .where(eq(taskComments.taskId, input.taskId))
+        .orderBy(taskComments.createdAt, taskComments.id);
+
+      return rows.map((r) => ({
+        ...r,
+        canDelete: isProjectOwner || r.author?.id === me,
+      }));
+    }),
+
+  /**
+   * Post a comment. Needs write access to the project — the same line the
+   * other task edits draw — and is recorded in the task's history, so the
+   * timeline shows who said something and when. The assignee is told, unless
+   * they wrote it.
+   */
+  addComment: protectedProcedure
+    .input(
+      z.object({
+        taskId: z.number().int().positive(),
+        content: z.string().trim().min(1).max(TASK_COMMENT_MAX_LENGTH),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const task = await taskProjectId(ctx.db, input.taskId);
+      const project = await assertProjectAccess(ctx, task.projectId, "write");
+      const me = ctx.session.user.id;
+
+      const [comment] = await ctx.db
+        .insert(taskComments)
+        .values({ taskId: input.taskId, content: input.content, createdById: me })
+        .returning({ id: taskComments.id, createdAt: taskComments.createdAt });
+
+      await ctx.db.insert(taskActivityLog).values({
+        taskId: input.taskId,
+        userId: me,
+        action: "comment_added",
+        newValue: input.content,
+      });
+
+      if (task.assignedToId) {
+        const excerpt = input.content.length > 140 ? `${input.content.slice(0, 139)}…` : input.content;
+        await notify({
+          db: ctx.db,
+          userId: task.assignedToId,
+          actorId: me,
+          category: "projectUpdate",
+          type: "comment",
+          title: "New comment",
+          message: `${ctx.session.user.name ?? "Someone"} commented on "${task.title}" in ${project.title}: ${excerpt}`,
+          link: `/projects?projectId=${task.projectId}`,
+        });
+      }
+
+      return comment!;
+    }),
+
+  /** Delete a comment: its author, or the project owner. */
+  deleteComment: protectedProcedure
+    .input(z.object({ commentId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const [comment] = await ctx.db
+        .select({ id: taskComments.id, taskId: taskComments.taskId, createdById: taskComments.createdById })
+        .from(taskComments)
+        .where(eq(taskComments.id, input.commentId))
+        .limit(1);
+      if (!comment) throw new TRPCError({ code: "NOT_FOUND", message: "Comment not found" });
+
+      const task = await taskProjectId(ctx.db, comment.taskId);
+      const access = await getProjectAccess(ctx, task.projectId);
+      const me = ctx.session.user.id;
+      const isAuthor = comment.createdById === me;
+      // The author keeps the right to take back what they wrote only while
+      // they can still see the project.
+      const canSee = access.isOwner || access.isOrgMember || access.collaboratorPermission !== null;
+      if (!canSee || (!isAuthor && !access.isOwner)) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Not allowed to delete this comment" });
+      }
+
+      await ctx.db.delete(taskComments).where(eq(taskComments.id, input.commentId));
+      await ctx.db.insert(taskActivityLog).values({
+        taskId: comment.taskId,
+        userId: me,
+        action: "comment_deleted",
       });
 
       return { success: true };

@@ -33,10 +33,10 @@ import {
   FEED_VIEWS,
   REGIONS,
   TOPICS,
-  regionLabel,
   type EventTopic,
   type FeedView,
 } from "./feedData";
+import { useRegionLabel } from "~/components/publish/useRegionLabel";
 import { Panel, PersonAvatar, Stamp } from "./publishUi";
 
 export interface RailCounts {
@@ -221,6 +221,7 @@ export function PublishRail({
   onTopicChange: (topic: EventTopic | null) => void;
   topicTotals: Record<string, number>;
 }) {
+  const regionLabel = useRegionLabel();
   const t = useTranslations("publish");
   const [showAllRegions, setShowAllRegions] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
@@ -257,7 +258,7 @@ export function PublishRail({
           {visibleTowns.map((option) => (
             <FilterChip
               key={option.value}
-              label={option.label}
+              label={regionLabel(option.value)}
               count={regionTotals[option.value]}
               active={region === option.value}
               onClick={() =>

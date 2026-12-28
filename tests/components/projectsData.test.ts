@@ -232,6 +232,15 @@ describe("toTimelineEvent", () => {
     expect(event).toMatchObject({ kind: "note", verb: "noted", detail: "Reads well." });
   });
 
+  it("maps a comment to the notes stream with its text, and a removed one to a plain entry", () => {
+    expect(
+      toTimelineEvent(activity({ action: "comment_added", newValue: "Looks good." }), "Someone"),
+    ).toMatchObject({ kind: "note", verb: "commented", detail: "Looks good." });
+    expect(
+      toTimelineEvent(activity({ action: "comment_deleted", newValue: null }), "Someone"),
+    ).toMatchObject({ kind: "task", verb: "uncommented", detail: "" });
+  });
+
   it("names the actor by email when they have no display name", () => {
     const event = toTimelineEvent(
       activity({ user: { id: "u2", name: null, email: "elena@shopmetrics.com" } }),
