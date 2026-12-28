@@ -15,8 +15,13 @@
  *
  *   read   — project owner, any member of the project's organization, or any
  *            project collaborator (read or write).
- *   write  — project owner, any member of the project's organization, or a
- *            collaborator whose permission is "write".
+ *   write  — in a personal project, its owner or a collaborator whose
+ *            permission is "write"; in an organization project, an outside
+ *            collaborator with "write", or a member holding at least one of the
+ *            flags that change a project's content (create/assign, edit or
+ *            delete tasks). The view-only templates (`mentor`, `guest`) hold
+ *            none, so they read and do not write — owner or not, because inside
+ *            an organization the columns are the authority.
  *
  * "Owner" means the creator of a personal project, or the creator of an
  * organization project *while still a member of that organization*. A project
@@ -172,6 +177,16 @@ export async function getProjectAccess(
 }
 
 /**
+ * The flags that let a member change an existing project's content. A member
+ * holding none of them only reads.
+ */
+const PROJECT_WRITE_FLAGS = [
+  "canAssignTasks",
+  "canEditProjects",
+  "canDeleteTasks",
+] as const satisfies readonly PermissionFlag[];
+
+/**
  * Whether an already-resolved access allows `action` — the decision
  * `assertProjectAccess` enforces, for callers that also report it to the UI.
  */
@@ -179,13 +194,24 @@ export function projectAccessAllows(
   access: ProjectAccess,
   action: ProjectAction,
 ): boolean {
-  return (
-    access.isOwner ||
-    access.isOrgMember ||
-    (action === "read"
-      ? access.collaboratorPermission !== null
-      : access.collaboratorPermission === "write")
-  );
+  if (action === "read") {
+    return (
+      access.isOwner || access.isOrgMember || access.collaboratorPermission !== null
+    );
+  }
+
+  if (access.project.organizationId === null) {
+    return access.isOwner || access.collaboratorPermission === "write";
+  }
+
+  // An outside collaborator's write grant is its own authorization, as in
+  // `accessAllowsFlag`.
+  if (!access.isOrgMember) return access.collaboratorPermission === "write";
+
+  // For members the columns decide. Coarse `write` used to accept any member,
+  // so a mentor or guest could add documents to a project, write A2 comments
+  // and dependencies, and undo applied plans.
+  return PROJECT_WRITE_FLAGS.some((flag) => membershipHasFlag(access.membership, flag));
 }
 
 /**

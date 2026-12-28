@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 
 import { assertProjectAccess, getProjectAccess } from "~/server/api/authz";
 import type { TRPCContext } from "~/server/api/trpc";
+import { flagsForRole } from "~/lib/permissions";
 
 /**
  * Behavioural tests for the shared project authorization helper.
@@ -133,11 +134,22 @@ describe("assertProjectAccess — permitted callers", () => {
   });
 
   it("allows an org member to read and write", async () => {
-    const readCtx = makeCtx("member-1", [[ORG_PROJECT], [{ userId: "member-1" }], []]);
+    const member = { userId: "member-1", ...flagsForRole("member") };
+    const readCtx = makeCtx("member-1", [[ORG_PROJECT], [member], []]);
     await expect(assertProjectAccess(readCtx, 2, "read")).resolves.toMatchObject({ id: 2 });
 
-    const writeCtx = makeCtx("member-1", [[ORG_PROJECT], [{ userId: "member-1" }], []]);
+    const writeCtx = makeCtx("member-1", [[ORG_PROJECT], [member], []]);
     await expect(assertProjectAccess(writeCtx, 2, "write")).resolves.toMatchObject({ id: 2 });
+  });
+
+  it("lets a view-only org member read but not write", async () => {
+    // Coarse write follows the member's content flags; the mentor template has none.
+    const mentor = { userId: "mentor-1", ...flagsForRole("mentor") };
+    const readCtx = makeCtx("mentor-1", [[ORG_PROJECT], [mentor], []]);
+    await expect(assertProjectAccess(readCtx, 2, "read")).resolves.toMatchObject({ id: 2 });
+
+    const writeCtx = makeCtx("mentor-1", [[ORG_PROJECT], [mentor], []]);
+    await expectTRPCError(assertProjectAccess(writeCtx, 2, "write"), "FORBIDDEN");
   });
 
   it("allows a read-only collaborator to read", async () => {
