@@ -10,7 +10,7 @@ vi.mock("~/env", () => ({ env: { AI_RATE_LIMIT: 50 } }));
 const loopFailure: { err: unknown } = { err: null };
 
 vi.mock("~/server/llm/core/toolLoop", () => ({
-  runToolLoop: () => Promise.reject(loopFailure.err),
+  runToolLoop: () => Promise.reject(loopFailure.err as Error),
 }));
 vi.mock("~/server/llm/context/a1ContextBuilder", async (importOriginal) => ({
   ...(await importOriginal<object>()),

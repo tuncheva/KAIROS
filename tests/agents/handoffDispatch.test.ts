@@ -56,9 +56,11 @@ describe("dispatchHandoffs", () => {
       autoApply: false,
     });
 
-    const context = taskPlannerDraft.mock.calls[0]![0].handoffContext as {
-      recentConversation?: Array<{ role: string; text: string }>;
-    };
+    const context = (
+      taskPlannerDraft.mock.calls[0]![0] as {
+        handoffContext: { recentConversation?: Array<{ role: string; text: string }> };
+      }
+    ).handoffContext;
     expect(context.recentConversation).toEqual([
       { role: "user", text: "Plan the launch of Alpha" },
       // What the specialist asked, read out of the stored turn.
@@ -70,7 +72,9 @@ describe("dispatchHandoffs", () => {
   it("adds no excerpt to a first turn", async () => {
     await dispatchHandoffs(INPUT, HANDOFFS, { autoApply: false });
 
-    expect(taskPlannerDraft.mock.calls[0]![0].handoffContext).not.toHaveProperty(
+    expect(
+      (taskPlannerDraft.mock.calls[0]![0] as { handoffContext: unknown }).handoffContext,
+    ).not.toHaveProperty(
       "recentConversation",
     );
   });

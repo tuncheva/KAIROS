@@ -1338,7 +1338,7 @@ describe("modelClient — system messages on Gemini", () => {
 describe("modelClient — a spent quota", () => {
   it("tells a quota from an outage once the chain runs out", async () => {
     // 429 without Retry-After on every candidate: the quota is gone.
-    fetchMock.mockImplementation(() => Promise.resolve(errorResponse(429)));
+    fetchMock.mockImplementation(() => errorResponse(429));
     const { LlmQuotaExceededError } = await import("~/server/llm/core/modelClient");
     const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
 
@@ -1351,7 +1351,7 @@ describe("modelClient — a spent quota", () => {
   });
 
   it("keeps an outage an outage", async () => {
-    fetchMock.mockImplementation(() => Promise.resolve(errorResponse(503)));
+    fetchMock.mockImplementation(() => errorResponse(503));
     const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
     vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1000 });
 
