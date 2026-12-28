@@ -8,7 +8,7 @@ import { getA2SystemPrompt } from "~/server/llm/prompts/a2Prompts";
 /** The agents introduce themselves by the names the workspace chose. */
 
 const a1: A1ContextPack = {
-  session: { userId: "u1", email: null, name: null, activeOrganizationId: 1 },
+  session: { userId: "u1", name: null, activeOrganizationId: 1 },
   projects: [],
   scopedProjectId: null,
   locale: "en",

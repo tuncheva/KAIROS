@@ -5,7 +5,6 @@ import type { A1ContextPack } from "~/server/llm/context/a1ContextBuilder";
 const mockContext: A1ContextPack = {
   session: {
     userId: "user-1",
-    email: "alice@example.com",
     name: "Alice",
     activeOrganizationId: 1,
   },

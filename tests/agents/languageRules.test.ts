@@ -34,7 +34,6 @@ const a1 = (locale: SupportedLocale): string =>
   getA1SystemPrompt({
     session: {
       userId: "u1",
-      email: "a@example.com",
       name: "Alice",
       activeOrganizationId: 1,
     },

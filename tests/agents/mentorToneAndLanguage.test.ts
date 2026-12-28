@@ -22,7 +22,7 @@ const settings = (patch: Partial<ResolvedAgentSettings>): ResolvedAgentSettings 
 });
 
 const a1: A1ContextPack = {
-  session: { userId: "u1", email: null, name: null, activeOrganizationId: null },
+  session: { userId: "u1", name: null, activeOrganizationId: null },
   projects: [],
   scopedProjectId: null,
   locale: "en",

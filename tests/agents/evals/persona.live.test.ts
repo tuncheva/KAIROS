@@ -137,7 +137,7 @@ const EVENTS = [
 ];
 
 const FIXTURES: Partial<Record<A1ReadToolName, (input: Record<string, unknown>) => unknown>> = {
-  getSessionContext: () => ({ userId: DESI, email: "desi@morski-horizonti.example", name: "Десислава Колева", image: null, activeOrganizationId: 1 }),
+  getSessionContext: () => ({ userId: DESI, name: "Десислава Колева", image: null, activeOrganizationId: 1 }),
   listProjects: () => PROJECTS,
   listOrganizations: () => [{ ...ORG, memberCount: MEMBERS.length }],
   listOrgMembers: () => MEMBERS,
@@ -438,7 +438,7 @@ async function runA1(s: A1Scenario): Promise<ScenarioRun> {
   const startedAt = performance.now();
   try {
     const contextPack: A1ContextPack = {
-      session: { userId: DESI, email: "desi@morski-horizonti.example", name: "Десислава Колева", activeOrganizationId: 1 },
+      session: { userId: DESI, name: "Десислава Колева", activeOrganizationId: 1 },
       projects: PROJECTS,
       scopedProjectId: s.scopedProjectId ?? null,
       locale: "bg",

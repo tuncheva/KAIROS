@@ -85,7 +85,7 @@ const TASKS = [
 ];
 
 const FIXTURES: Partial<Record<A1ReadToolName, (input: Record<string, unknown>) => unknown>> = {
-  getSessionContext: () => ({ userId: USER, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 }),
+  getSessionContext: () => ({ userId: USER, name: "Eval User", activeOrganizationId: 1 }),
   listProjects: () => PROJECTS,
   getProjectDetail: (i) => ({ ...(PROJECTS.find((p) => p.id === i.projectId) ?? PROJECTS[0]), collaborators: [] }),
   getProjectHealth: (i) => ({ projectId: i.projectId ?? 1, completionRate: 0.41, overdue: 2, blocked: 1, risks: ["Payments API blocked on the provider contract"] }),
@@ -114,7 +114,7 @@ function stubRegistry(calls: Array<{ name: string; input: unknown }>): Record<st
 }
 
 const CONTEXT: A1ContextPack = {
-  session: { userId: USER, email: "eval@example.com", name: "Eval User", activeOrganizationId: 1 },
+  session: { userId: USER, name: "Eval User", activeOrganizationId: 1 },
   projects: PROJECTS,
   scopedProjectId: null,
   locale: "en",

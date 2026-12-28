@@ -80,7 +80,6 @@ const GetSessionContextInputSchema = z.object({}).strict();
 
 type GetSessionContextOutput = {
   userId: string;
-  email: string | null;
   name: string | null;
   image: string | null;
   activeOrganizationId: number | null;
@@ -89,7 +88,6 @@ type GetSessionContextOutput = {
 const GetSessionContextOutputSchema = z
   .object({
     userId: z.string().min(1),
-    email: z.string().email().nullable(),
     name: z.string().nullable(),
     image: z.string().url().nullable(),
     activeOrganizationId: z.number().nullable(),
@@ -125,8 +123,9 @@ export const getSessionContextTool: A1Tool<
     }
 
     return {
+      // No email: it is personal data the model never needs, and the session
+      // context goes to an outside provider on every turn.
       userId,
-      email: user.email ?? null,
       name: user.name ?? null,
       image: user.image ?? null,
       activeOrganizationId,
