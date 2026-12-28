@@ -10,6 +10,13 @@ describe("note passwords", () => {
     expect(NOTE_PASSWORD_PATTERN.test("")).toBe(false);
   });
 
+  it("needs at least four digits", () => {
+    expect(NOTE_PASSWORD_PATTERN.test("123")).toBe(false);
+    expect(NOTE_PASSWORD_PATTERN.test("1")).toBe(false);
+    expect(NOTE_PASSWORD_PATTERN.test("1234")).toBe(true);
+    expect(NOTE_PASSWORD_PATTERN.test("123456")).toBe(true);
+  });
+
   it("rejects non-ASCII digits the field would never produce", () => {
     // `\d` in a non-unicode regex is [0-9], so Arabic-Indic digits stay out.
     expect(NOTE_PASSWORD_PATTERN.test("١٢٣٤")).toBe(false);

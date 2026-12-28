@@ -190,8 +190,12 @@ describe("Note Router — Encryption Security", () => {
     expect(noteSource).toContain("argon2.verify");
   });
 
-  it("verifies password before allowing update", () => {
-    expect(noteSource).toContain("argon2.verify(note.passwordHash");
+  it("verifies password before allowing update, under the attempt budget", () => {
+    const update = noteSource.slice(noteSource.indexOf("  update: protectedProcedure"));
+    const body = update.slice(0, update.indexOf("\n  }),"));
+    expect(body).toContain("assertNotePasswordBudget(ctx, note.id)");
+    expect(body).toContain("argon2.verify(passwordHash, password)");
+    expect(body).toContain("recordNotePasswordFailure(ctx, note.id)");
   });
 
   it("limits note content to reasonable size", () => {

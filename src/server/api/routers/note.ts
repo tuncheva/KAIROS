@@ -8,9 +8,12 @@ import { notify } from "~/server/notifications/dispatch";
 import * as argon2 from "argon2";
 import { encryptContent, decryptContent } from "~/server/security/encryption";
 import {
+  checkAuthRateLimit,
   consumeAuthRateLimit,
   createAuthRateLimitKey,
+  recordAuthFailure,
 } from "~/server/security/authRateLimit";
+import { withArgon2Slot } from "~/server/security/argon2Gate";
 import { getClientIp } from "~/server/http/clientIp";
 import { createLogger } from "~/server/logger";
 import { normalizeEmail } from "~/server/email/verificationCodes";
@@ -52,6 +55,40 @@ async function throttleNotePasswordAttempt(
   );
 }
 
+/** The same two keys as `throttleNotePasswordAttempt`, read without spending. */
+function notePasswordKeys(
+  ctx: { session: { user: { id: string } }; headers: Headers },
+  noteId: number,
+): string[] {
+  return [
+    createAuthRateLimitKey("note_password", `${ctx.session.user.id}:${noteId}`),
+    createAuthRateLimitKey("note_password_ip", getClientIp(ctx.headers)),
+  ];
+}
+
+async function assertNotePasswordBudget(
+  ctx: { session: { user: { id: string } }; headers: Headers },
+  noteId: number,
+): Promise<void> {
+  for (const key of notePasswordKeys(ctx, noteId)) {
+    const status = await checkAuthRateLimit(key);
+    if (!status.allowed) {
+      const minutes = Math.max(1, Math.ceil((status.resetsAt.getTime() - Date.now()) / 60000));
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message: `Too many attempts. Please try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+      });
+    }
+  }
+}
+
+async function recordNotePasswordFailure(
+  ctx: { session: { user: { id: string } }; headers: Headers },
+  noteId: number,
+): Promise<void> {
+  for (const key of notePasswordKeys(ctx, noteId)) await recordAuthFailure(key);
+}
+
 const ARGON2_OPTS = {
   type: argon2.argon2id,
   memoryCost: 65536,
@@ -76,7 +113,8 @@ export const noteRouter = createTRPCRouter({
         try { 
           // Generate a random salt for AES-256-GCM encryption (Argon2 embeds its own salt)
           passwordSalt = crypto.randomBytes(32).toString("hex");
-          passwordHash = await argon2.hash(input.password, ARGON2_OPTS);
+          const password = input.password;
+          passwordHash = await withArgon2Slot(() => argon2.hash(password, ARGON2_OPTS));
           if (process.env.NODE_ENV !== "production") {
             log.debug("Password Hashed Successfully.");
           }
@@ -539,8 +577,16 @@ export const noteRouter = createTRPCRouter({
           });
         }
 
-        const isMatch = await argon2.verify(note.passwordHash, input.password);
+        // Saving a locked note re-sends its password on every save, so only wrong
+        // passwords count against the budget; once it is spent, nothing is
+        // verified until the window moves on. Without this, a write share was an
+        // unlimited oracle for the note's PIN.
+        const passwordHash = note.passwordHash;
+        const password = input.password;
+        await assertNotePasswordBudget(ctx, note.id);
+        const isMatch = await withArgon2Slot(() => argon2.verify(passwordHash, password));
         if (!isMatch) {
+          await recordNotePasswordFailure(ctx, note.id);
           throw new TRPCError({ code: "UNAUTHORIZED", message: "Incorrect note password." });
         }
 
@@ -698,7 +744,7 @@ export const noteRouter = createTRPCRouter({
       const passwordSalt = crypto.randomBytes(32).toString("hex");
       let passwordHash: string;
       try {
-        passwordHash = await argon2.hash(input.password, ARGON2_OPTS);
+        passwordHash = await withArgon2Slot(() => argon2.hash(input.password, ARGON2_OPTS));
       } catch (hashError) {
         log.error("failed to hash note password", { err: hashError });
         throw new TRPCError({
@@ -755,7 +801,8 @@ export const noteRouter = createTRPCRouter({
 
       await throttleNotePasswordAttempt(ctx, input.noteId);
 
-      const isMatch = await argon2.verify(note.passwordHash, input.password);
+      const storedHash = note.passwordHash;
+      const isMatch = await withArgon2Slot(() => argon2.verify(storedHash, input.password));
       if (!isMatch) {
         throw new TRPCError({ code: "UNAUTHORIZED", message: "Incorrect note password." });
       }
@@ -814,7 +861,8 @@ export const noteRouter = createTRPCRouter({
 
       await throttleNotePasswordAttempt(ctx, input.noteId);
 
-      const isMatch = await argon2.verify(note.passwordHash, input.password);
+      const storedHash = note.passwordHash;
+      const isMatch = await withArgon2Slot(() => argon2.verify(storedHash, input.password));
 
       if (!isMatch) {
         return { valid: false };
@@ -875,7 +923,8 @@ export const noteRouter = createTRPCRouter({
         });
       }
 
-      const pinValid = await argon2.verify(user.resetPinHash, input.resetPin);
+      const pinHash = user.resetPinHash;
+      const pinValid = await withArgon2Slot(() => argon2.verify(pinHash, input.resetPin));
 
       const MAX_ATTEMPTS = 5;
       const LOCKOUT_MINUTES = 15;
@@ -923,7 +972,7 @@ export const noteRouter = createTRPCRouter({
       }
 
       const salt = crypto.randomBytes(32).toString("hex");
-      const newPasswordHash = await argon2.hash(input.newPassword, ARGON2_OPTS);
+      const newPasswordHash = await withArgon2Slot(() => argon2.hash(input.newPassword, ARGON2_OPTS));
 
       // When resetting via PIN we don't have the old password, so we cannot
       // decrypt the existing content. Store it as plain encrypted blob and
