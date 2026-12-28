@@ -23,7 +23,7 @@ export default async function ChatPage() {
           keeps its natural height. The mobile gap classes stay on this wrapper
           — they clear SideNav's phone bars, which is a separate concern. */}
       <div className="rail-offset kairos-topbar-gap kairos-bottomnav-gap flex h-[100dvh] flex-col overflow-hidden">
-        <TopBar />
+        <TopBar pinned={false} />
         <main
           id="main-content"
           className="kairos-page-enter min-h-0 flex-1 overflow-hidden"
