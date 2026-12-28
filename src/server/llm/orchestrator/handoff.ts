@@ -23,6 +23,7 @@ import { TRPCError } from "@trpc/server";
 import { createLogger } from "~/server/logger";
 import { aiErrorCode, type AiErrorCode } from "~/server/llm/core/errorCodes";
 import { mayAutoApplyInRun, withRunTaint } from "~/server/llm/core/runTaint";
+import { conversationExcerpt } from "~/server/llm/prompts/handoffContext";
 import { pageHandoffContext } from "~/server/llm/prompts/pageContext";
 import type {
   A1Output,
@@ -195,8 +196,14 @@ async function runHandoff(
   // note "this" is even when A1's paraphrase did not repeat it — and on a
   // pinned turn, where A1 never ran, it is the only way the page arrives at all.
   // A1's own `currentPage`, should it ever write one, wins.
+  //
+  // The last turns go along too (`recentConversation`): what A1 did not
+  // repeat — a date given two turns ago, the answer to the specialist's own
+  // question — was otherwise lost on the way.
+  const recentConversation = conversationExcerpt(input.conversationHistory);
   const handoffContext = {
     ...pageHandoffContext(input.pageContext),
+    ...(recentConversation.length > 0 ? { recentConversation } : {}),
     ...handoff.context,
   };
 

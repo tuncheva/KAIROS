@@ -39,6 +39,42 @@ beforeEach(() => {
 const { invalidPlanError } = await import("~/server/llm/orchestrator/shared");
 
 describe("dispatchHandoffs", () => {
+  it("passes the specialist the last turns of the conversation, not only A1's paraphrase", async () => {
+    const history = [
+      { role: "user" as const, content: "Plan the launch of Alpha" },
+      {
+        role: "assistant" as const,
+        content: JSON.stringify({
+          intent: { type: "handoff" },
+          handoffReplies: [{ agent: "task_planner", questions: ["By which date?"] }],
+        }),
+      },
+      { role: "user" as const, content: "By 14 March" },
+    ];
+
+    await dispatchHandoffs({ ...INPUT, conversationHistory: history }, HANDOFFS, {
+      autoApply: false,
+    });
+
+    const context = taskPlannerDraft.mock.calls[0]![0].handoffContext as {
+      recentConversation?: Array<{ role: string; text: string }>;
+    };
+    expect(context.recentConversation).toEqual([
+      { role: "user", text: "Plan the launch of Alpha" },
+      // What the specialist asked, read out of the stored turn.
+      { role: "assistant", text: "By which date?" },
+      { role: "user", text: "By 14 March" },
+    ]);
+  });
+
+  it("adds no excerpt to a first turn", async () => {
+    await dispatchHandoffs(INPUT, HANDOFFS, { autoApply: false });
+
+    expect(taskPlannerDraft.mock.calls[0]![0].handoffContext).not.toHaveProperty(
+      "recentConversation",
+    );
+  });
+
   it("names the failed agent with a code, and keeps the schema detail out of the message", async () => {
     const zodDump = '[{"code":"invalid_type","path":["tasks",0,"title"]}]';
     taskPlannerDraft.mockRejectedValue(invalidPlanError("A2", new Error(zodDump)));

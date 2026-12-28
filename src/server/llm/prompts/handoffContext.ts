@@ -43,3 +43,60 @@ ${JSON.stringify(shown, null, 2)}`,
     },
   ];
 }
+
+/** Turns of the conversation a specialist is shown, and how much of each. */
+export const EXCERPT_TURNS = 6;
+export const EXCERPT_CHARS = 600;
+
+function clip(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}…` : flat;
+}
+
+/** What the assistant said in a stored turn: its answer, its question, and the specialists'. */
+function assistantSaid(content: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return content;
+  }
+  if (!parsed || typeof parsed !== "object") return content;
+  const turn = parsed as {
+    answer?: { summary?: unknown };
+    clarify?: { question?: unknown };
+    handoffReplies?: Array<{ summary?: unknown; questions?: unknown }>;
+  };
+  const parts: string[] = [];
+  if (typeof turn.answer?.summary === "string") parts.push(turn.answer.summary);
+  if (typeof turn.clarify?.question === "string") parts.push(turn.clarify.question);
+  for (const reply of turn.handoffReplies ?? []) {
+    if (typeof reply.summary === "string") parts.push(reply.summary);
+    if (Array.isArray(reply.questions)) {
+      for (const q of reply.questions) if (typeof q === "string") parts.push(q);
+    }
+  }
+  return parts.join(" ");
+}
+
+/**
+ * The last turns of the conversation, for the specialist A1 hands off to.
+ *
+ * A specialist saw only A1's paraphrase and the details A1 chose to pass, so
+ * whatever A1 did not repeat was lost: a date the user gave two turns ago, the
+ * answer to a question the specialist itself asked. The excerpt carries the
+ * last {@link EXCERPT_TURNS} turns, each clipped to {@link EXCERPT_CHARS}
+ * characters — the user's words as typed, and what the assistant and the
+ * specialists said, not the stored JSON.
+ */
+export function conversationExcerpt(
+  history: ReadonlyArray<{ role: "user" | "assistant"; content: string }> | undefined,
+): Array<{ role: "user" | "assistant"; text: string }> {
+  return (history ?? [])
+    .slice(-EXCERPT_TURNS)
+    .map((m) => ({
+      role: m.role,
+      text: clip(m.role === "assistant" ? assistantSaid(m.content) : m.content),
+    }))
+    .filter((m) => m.text.length > 0);
+}
