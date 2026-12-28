@@ -39,7 +39,7 @@ import {
 } from "~/server/llm/documents/storage";
 import { verifyUploadReceipt } from "~/server/llm/documents/uploadReceipt";
 import { isEmbeddingConfigured } from "~/server/llm/core/embeddings";
-import { isLlmConfigured } from "~/server/llm/core/modelClient";
+import { isLlmConfigured, reasoningEffortSupported } from "~/server/llm/core/modelClient";
 import { createLogger } from "~/server/logger";
 import {
   listApiKeys,
@@ -393,7 +393,7 @@ export const integrationRouter = createTRPCRouter({
    * counter — and the first message came back "temporarily unavailable", an
    * outage that would never end. The chat reads this to say plainly that the
    * assistant is not set up, and to keep the input closed. Booleans only:
-   * which provider or variable is missing is for the server log.
+   * which provider, model or variable is missing is for the server log.
    *
    * Here rather than on the agent router because `embeddingsConfigured` is
    * what decides whether documents are searchable by meaning or by words only.
@@ -401,6 +401,9 @@ export const integrationRouter = createTRPCRouter({
   aiStatus: protectedProcedure.query(() => ({
     llmConfigured: isLlmConfigured(),
     embeddingsConfigured: isEmbeddingConfigured(),
+    // Whether the primary model has a dial for how hard it thinks; the
+    // composer hides its effort menu when it does not.
+    reasoningEffort: reasoningEffortSupported(),
   })),
 
   /**

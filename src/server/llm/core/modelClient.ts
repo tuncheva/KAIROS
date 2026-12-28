@@ -170,7 +170,12 @@ const TEMPLATE_EFFORT_LADDER = ["low", "medium", "high"] as const;
 const REASONING_EFFORT_MODELS: ReadonlyArray<
   readonly [
     prefix: string,
-    spec: { supported: readonly string[]; strongDefault: string },
+    spec: {
+      supported: readonly string[];
+      strongDefault: string;
+      /** The fast tier's rung when it is not simply the lowest at or below "low". */
+      fastDefault?: string;
+    },
   ]
 > = [
   ["DeepSeek-V4-Flash", { supported: ["low", "medium", "high"], strongDefault: "medium" }],
@@ -182,6 +187,26 @@ const REASONING_EFFORT_MODELS: ReadonlyArray<
     "gpt-oss",
     { supported: ["low", "medium", "high"], strongDefault: "medium" },
   ],
+  // Gemini's OpenAI-compatible endpoint maps `reasoning_effort` onto the
+  // model's thinking level. Without these rows nothing was sent, and the
+  // composer's effort menu did nothing on the default provider. Ladders from
+  // Google's model pages (2026-12-26), unverified until `pnpm llm:probe` runs
+  // with a key. The exact ids come first: the first matching prefix wins.
+  //
+  // 3.5 Flash-Lite: minimal (its own default) / low / medium / high.
+  [
+    "gemini-3.5-flash-lite",
+    {
+      supported: ["minimal", "low", "medium", "high"],
+      strongDefault: "low",
+      fastDefault: "minimal",
+    },
+  ],
+  // 3.8 Flash: low / medium (its default) / high; "minimal" is an error.
+  ["gemini-3.8-flash", { supported: ["low", "medium", "high"], strongDefault: "medium" }],
+  // Any other Gemini 3 model, 3.1 Flash-Lite among them: low and high are the
+  // rungs every one of them documents; "medium" is refused on some.
+  ["gemini-3", { supported: ["low", "high"], strongDefault: "high" }],
 ];
 
 /**
@@ -199,7 +224,7 @@ function nearestSupportedEffort(
   supported: readonly string[],
 ): string {
   if (supported.includes(requested)) return requested;
-  const ladder = ["low", "medium", "high", "max"];
+  const ladder = ["minimal", "low", "medium", "high", "max"];
   const wanted = ladder.indexOf(requested);
   if (wanted < 0) return supported[0]!;
   for (let i = wanted - 1; i >= 0; i--) {
@@ -225,12 +250,49 @@ function reasoningEffortFor(
   // still resolved onto the model's own ladder, like every other source.
   if (override) return nearestSupportedEffort(override, spec.supported);
   if (tier === "fast") {
-    return nearestSupportedEffort(FAST_TIER_REASONING_EFFORT, spec.supported);
+    return (
+      spec.fastDefault ??
+      nearestSupportedEffort(FAST_TIER_REASONING_EFFORT, spec.supported)
+    );
   }
   const configured = configuredStrongEffort();
   return configured
     ? nearestSupportedEffort(configured, spec.supported)
     : spec.strongDefault;
+}
+
+/**
+ * Whether the primary model has a dial for how hard it thinks.
+ *
+ * The composer's effort menu reads this: on a model with no dial the choice
+ * was decorative, sent nowhere.
+ */
+export function reasoningEffortSupported(): boolean {
+  let model: string | undefined;
+  try {
+    model = config().models[0];
+  } catch {
+    return false;
+  }
+  if (!model) return false;
+  const bare = model.slice(model.lastIndexOf("/") + 1);
+  return (
+    REASONING_EFFORT_MODELS.some(([prefix]) => bare.startsWith(prefix)) ||
+    CHAT_TEMPLATE_KWARGS.some(([prefix, kwargs]) => bare.startsWith(prefix) && "thinking" in kwargs)
+  );
+}
+
+/**
+ * Gemini 3 and later run at their default temperature, 1.0.
+ *
+ * Google: "for all Gemini 3 models, we strongly recommend keeping the
+ * temperature parameter at its default value of 1.0" — below it, looping or
+ * degraded performance — and from 3.6 on it is ignored. The client sent 0.2
+ * (0 for JSON repair) to every model.
+ */
+function keepsDefaultTemperature(model: string): boolean {
+  const bare = model.slice(model.lastIndexOf("/") + 1);
+  return /^gemini-(?!1\.|2\.)/.test(bare);
 }
 
 /**
@@ -793,9 +855,9 @@ function buildBody(
   const body: Record<string, unknown> = {
     model,
     messages: toWireMessages(req.messages, model),
-    temperature: req.temperature ?? 0.2,
     max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
   };
+  if (!keepsDefaultTemperature(model)) body.temperature = req.temperature ?? 0.2;
 
   const templateKwargs = chatTemplateKwargsFor(
     model,

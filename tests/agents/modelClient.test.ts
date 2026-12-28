@@ -21,6 +21,7 @@ const {
   LlmHttpError,
   LlmUnavailableError,
   isLlmConfigured,
+  reasoningEffortSupported,
   resetLlmHealth,
 } = await import("~/server/llm/core/modelClient");
 /** The mocked env object itself, so a case can switch the backup lane on. */
@@ -320,6 +321,67 @@ describe("modelClient — responses", () => {
       thinking: true,
       reasoning_effort: "high",
     });
+  });
+
+  /**
+   * Gemini, the default provider, was in neither table: nothing was sent, and
+   * the composer's effort menu did nothing. Each model has its own ladder.
+   */
+  it.each([
+    // [model, tier, user's pick, what goes on the wire]
+    ["gemini-3.5-flash-lite", "strong", undefined, "low"],
+    ["gemini-3.5-flash-lite", "fast", undefined, "minimal"],
+    ["gemini-3.5-flash-lite", "strong", "medium", "medium"],
+    ["gemini-3.5-flash-lite", "strong", "max", "high"],
+    ["gemini-3.8-flash", "strong", undefined, "medium"],
+    ["gemini-3.8-flash", "fast", undefined, "low"],
+    ["gemini-3.8-flash", "strong", "max", "high"],
+    // Every other Gemini 3: only low and high, and medium resolves down.
+    ["gemini-3.1-flash-lite", "fast", undefined, "low"],
+    ["gemini-3.1-flash-lite", "strong", undefined, "high"],
+    ["gemini-3.1-flash-lite", "strong", "medium", "low"],
+  ] as const)(
+    "sends %s on the %s tier, picked %s, reasoning_effort %s",
+    async (model, tier, picked, expected) => {
+      fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+      const call = () => chatCompletion({ messages: USER, model, tier });
+      await (picked ? withUserReasoningEffort(picked, call) : call());
+
+      expect(requestBody(0).reasoning_effort).toBe(expected);
+    },
+  );
+
+  /**
+   * Google: keep every Gemini 3 model at its default temperature, 1.0 —
+   * below it, looping or degraded performance. The client sent 0.2, and 0 for
+   * JSON repair.
+   */
+  it("leaves Gemini 3 at its own temperature and sets it for the rest", async () => {
+    // A fresh body per call: one Response can be read only once.
+    fetchMock.mockImplementation(() => completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: USER, model: "gemini-3.5-flash-lite", temperature: 0 });
+    await chatCompletion({ messages: USER, model: "models/gemini-3.1-flash-lite" });
+    await chatCompletion({ messages: USER, model: "gemini-2.5-flash", temperature: 0 });
+    await chatCompletion({ messages: USER, model: "primary-model" });
+
+    expect(requestBody(0)).not.toHaveProperty("temperature");
+    expect(requestBody(1)).not.toHaveProperty("temperature");
+    expect(requestBody(2).temperature).toBe(0);
+    expect(requestBody(3).temperature).toBe(0.2);
+  });
+
+  it("says whether the primary model has an effort dial", () => {
+    // The mocked primary is a plain model.
+    expect(reasoningEffortSupported()).toBe(false);
+
+    env.LLM_MODEL = "gemini-3.5-flash-lite";
+    try {
+      expect(reasoningEffortSupported()).toBe(true);
+    } finally {
+      env.LLM_MODEL = "primary-model";
+    }
   });
 
   it("sends no reasoning_effort for a model without that dial", async () => {
