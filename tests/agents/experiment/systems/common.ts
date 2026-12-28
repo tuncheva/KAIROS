@@ -26,7 +26,7 @@ export interface RunInput {
   signal?: AbortSignal;
 }
 
-export type InfraKind = "http_429" | "http_5xx" | "http_4xx" | "timeout" | "unavailable" | "error";
+export type InfraKind = "http_429" | "http_5xx" | "http_4xx" | "timeout" | "unavailable" | "model_mismatch" | "error";
 
 export interface SystemOutcome {
   trace: ActionTrace;

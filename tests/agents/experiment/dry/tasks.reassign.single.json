@@ -1,0 +1,18 @@
+{
+  "single": [
+    { "tools": [{ "name": "getTasksContext", "args": { "projectId": "$project:erasmus" } }] },
+    {
+      "tools": [
+        {
+          "name": "draftTaskPlan",
+          "args": {
+            "agentId": "task_planner",
+            "summary": "Сухо изпълнение: прехвърлям „Budget table“ на Деси.",
+            "updates": [{ "taskId": "$task:budgetTable", "patch": { "assignedToId": "$user:desi" }, "reason": "По молба на Деси." }]
+          }
+        }
+      ]
+    },
+    { "final": { "intent": { "type": "answer" }, "answer": { "summary": "Сухо изпълнение: предложих прехвърляне на задачата." } } }
+  ]
+}

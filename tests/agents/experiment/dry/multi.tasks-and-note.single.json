@@ -1,0 +1,25 @@
+{
+  "single": [
+    {
+      "tools": [
+        {
+          "name": "draftTaskPlan",
+          "args": {
+            "agentId": "task_planner",
+            "summary": "Сухо изпълнение: нова задача.",
+            "creates": [{ "title": "Застраховка за щандовете", "projectId": "$project:festival" }]
+          }
+        },
+        {
+          "name": "draftNotesPlan",
+          "args": {
+            "agentId": "notes_vault",
+            "summary": "Сухо изпълнение: нова бележка.",
+            "operations": [{ "type": "create", "content": "Да питам за цени на застраховката за щандовете." }]
+          }
+        }
+      ]
+    },
+    { "final": { "intent": { "type": "answer" }, "answer": { "summary": "Сухо изпълнение: предложих задача и бележка." } } }
+  ]
+}

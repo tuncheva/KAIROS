@@ -1,0 +1,26 @@
+{
+  "a1": [
+    { "tools": [{ "name": "listTasks", "args": { "projectId": "$project:erasmus" } }] },
+    {
+      "final": {
+        "intent": { "type": "handoff", "scope": { "projectId": "$project:erasmus" } },
+        "handoffs": [
+          {
+            "targetAgent": "task_planner",
+            "context": { "projectId": "$project:erasmus", "projectName": "Erasmus+" },
+            "userIntent": "Прехвърли „Budget table“ от Иван Петков на мен."
+          }
+        ]
+      }
+    }
+  ],
+  "a2": [
+    {
+      "final": {
+        "agentId": "task_planner",
+        "summary": "Сухо изпълнение: прехвърлям „Budget table“ на Деси.",
+        "updates": [{ "taskId": "$task:budgetTable", "patch": { "assignedToId": "$user:desi" }, "reason": "По молба на Деси." }]
+      }
+    }
+  ]
+}
