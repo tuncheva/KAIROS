@@ -214,12 +214,27 @@ export const A1OutputSchema = A1BaseSchema.transform((out) => {
       ? [out.handoff]
       : [];
 
-  // Two handoffs to the same agent are one handoff with a confused prompt; the
-  // sub-agent would draft twice against the same domain and the user would get
-  // two confirm cards for one request.
+  // Two handoffs to the same agent become one: the sub-agent would otherwise
+  // draft twice against the same domain, and two confirm cards would stand for
+  // one request. They are merged rather than the second dropped — "add a task
+  // and move Ivan's to Maria" is two asks of the planner, and dropping the
+  // second lost half the request without a word.
   const deduped: typeof list = [];
   for (const h of list) {
-    if (!deduped.some((d) => d.targetAgent === h.targetAgent)) deduped.push(h);
+    const i = deduped.findIndex((d) => d.targetAgent === h.targetAgent);
+    if (i === -1) {
+      deduped.push(h);
+      continue;
+    }
+    const first = deduped[i]!;
+    deduped[i] = {
+      targetAgent: first.targetAgent,
+      context: { ...h.context, ...first.context },
+      userIntent:
+        first.userIntent === h.userIntent
+          ? first.userIntent
+          : `${first.userIntent}\n${h.userIntent}`,
+    };
   }
 
   return {

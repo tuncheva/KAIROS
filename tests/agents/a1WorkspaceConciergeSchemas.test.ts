@@ -101,4 +101,21 @@ describe("A1OutputSchema empty payloads", () => {
 
     expect(out.answer?.summary).toBe("Passing this to the planner.");
   });
+
+  it("merges two handoffs to one agent instead of dropping the second", () => {
+    const out = A1OutputSchema.parse({
+      intent: { type: "handoff", scope: {} },
+      handoffs: [
+        { targetAgent: "task_planner", context: { projectId: 3 }, userIntent: "Add a task to write the docs" },
+        { targetAgent: "notes_vault", context: {}, userIntent: "Note the risks" },
+        { targetAgent: "task_planner", context: { assignee: "Maria" }, userIntent: "Move Ivan's overdue tasks to Maria" },
+      ],
+    });
+
+    expect(out.handoffs.map((h) => h.targetAgent)).toEqual(["task_planner", "notes_vault"]);
+    expect(out.handoffs[0]?.userIntent).toContain("Add a task to write the docs");
+    expect(out.handoffs[0]?.userIntent).toContain("Move Ivan's overdue tasks to Maria");
+    expect(out.handoffs[0]?.context).toEqual({ projectId: 3, assignee: "Maria" });
+    expect(out.handoff).toEqual(out.handoffs[0]);
+  });
 });

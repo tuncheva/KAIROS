@@ -357,14 +357,16 @@ export async function dispatchHandoffs(
   //
   // These used to run one after another, on the reasoning that parallel
   // sub-agents would multiply a turn's peak load. They do — by at most three,
-  // against a per-user daily budget that already meters every one of these calls
-  // — and the cost of not doing it was paid by the user, in full, on the turn
-  // they were waiting on: three model calls end to end for a request they wrote
-  // as one sentence.
+  // and every call is still charged: the turn's usage meter settles each
+  // sub-agent's calls against the daily limit, and the run budget bounds them
+  // (ADR-0010, ADR-0011). Running them in turn cost the user three model calls
+  // end to end for a request they wrote as one sentence.
   //
-  // The agents are independent by construction. A1 emits at most one handoff per
-  // agent, so no two here write the same kind of draft, and each produces a draft
-  // for review rather than applying anything.
+  // The agents are independent by construction: the schema merges two handoffs
+  // to one agent into one, so no two here write the same kind of draft, and
+  // none sees another's result — the prompt says so, and a dependent request
+  // waits for the next turn (ADR-0017). A small plan may be applied on its own
+  // (`autoApply.ts`); the rest are drafts for review.
   const settled = await Promise.allSettled(
     handoffs.map((handoff) => runHandoff(input, handoff, input.message, opts)),
   );
