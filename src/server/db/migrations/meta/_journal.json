@@ -351,6 +351,13 @@
       "when": 1798455082648,
       "tag": "0057_agent_undo",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1798487487794,
+      "tag": "0058_session_version",
+      "breakpoints": true
     }
   ]
 }

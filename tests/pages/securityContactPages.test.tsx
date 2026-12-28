@@ -126,7 +126,7 @@ describe("Security page", () => {
       "210\u00a0000 iterations",
     );
     expect(container.querySelector("#sessions")?.textContent).toContain(
-      "up to 30 days",
+      "up to 14 days",
     );
   });
 

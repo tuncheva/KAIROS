@@ -217,6 +217,14 @@ export const users = createTable("user", (d) => ({
     /** Reserved for an authenticator-app (TOTP) factor. Unused by the email factor. */
     twoFactorSecret: varchar("two_factor_secret", { length: 255 }),
 
+    /**
+     * Sessions are JWTs, so nothing server-side ends one on its own. Each token
+     * carries the version it was issued under, and `~/server/auth/config` refuses
+     * a token whose version no longer matches. Raising this signs the account
+     * out everywhere — done when the password is reset.
+     */
+    sessionVersion: integer("session_version").default(0).notNull(),
+
 
     /**
      * Billing — this person's own subscription.

@@ -44,10 +44,11 @@ export interface PrivacyFacts {
 }
 
 /**
- * Session lifetime: Auth.js's default, because `session.maxAge` is not set in
- * `~/server/auth/config`. tests/pages/legalPages.test.tsx fails if that changes.
+ * Session lifetime: `SESSION_MAX_AGE_SECONDS` in `~/server/auth/config`, which
+ * cannot be imported here (it is server-only).
+ * tests/pages/privacyPolicyFacts.test.tsx fails if the two drift apart.
  */
-export const SESSION_MAX_AGE_DAYS = 30;
+export const SESSION_MAX_AGE_DAYS = 14;
 
 function Bullets({ items }: { items: ReactNode[] }) {
     return (
@@ -341,7 +342,8 @@ function buildSections(facts: PrivacyFacts): LegalSection[] {
                     Web Token) in an HTTP-only cookie in your browser. Kairos keeps no list of sessions
                     on its server: the token itself is the session. It is valid for up to{" "}
                     {SESSION_MAX_AGE_DAYS} days at a time and is renewed while you use Kairos; signing
-                    out removes it from that browser.
+                    out removes it from that browser. Resetting your password ends every session at
+                    once, on every device, and so does deleting your account.
                 </p>
                 <p>
                     Separately, you can connect a calendar so Kairos can show your real schedule

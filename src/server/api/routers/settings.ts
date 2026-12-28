@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import * as argon2 from "argon2";
 import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
+import { forgetSessionVersion } from "~/server/auth/sessionVersion";
 import {
   consumeVerificationCode,
   issueVerificationCode,
@@ -639,6 +640,10 @@ export const settingsRouter = createTRPCRouter({
       await ctx.db.delete(sessions).where(eq(sessions.userId, userId));
       await ctx.db.delete(accounts).where(eq(accounts.userId, userId));
       await ctx.db.delete(users).where(eq(users.id, userId));
+      // Any session still holding this id is refused from now on (see
+      // `~/server/auth/sessionVersion`); drop the cached version so this
+      // process notices at once.
+      forgetSessionVersion(userId);
 
       return { success: true };
     }),

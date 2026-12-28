@@ -4,6 +4,7 @@ import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import { type DefaultSession, type NextAuthConfig } from "next-auth";
 import { CredentialsSignin } from "next-auth";
 import Google from "next-auth/providers/google";
+import { currentSessionVersion, sessionVersionIsCurrent } from "./sessionVersion";
 import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id";
 import Credentials from "next-auth/providers/credentials";
 import { cookies } from "next/headers";
@@ -68,6 +69,9 @@ import {
  * `code` reaches the browser, so neither string carries anything the caller
  * has not already proven they know.
  */
+/** How long a session lasts without being used. */
+export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
+
 export const SIGN_IN_UNVERIFIED = "EMAIL_UNVERIFIED";
 export const SIGN_IN_LOCKED = "ACCOUNT_LOCKED";
 
@@ -158,6 +162,9 @@ export const authConfig = {
 
   session: {
     strategy: "jwt" as const,
+    // Two weeks rather than NextAuth's default of thirty days. Sliding: an
+    // active session is re-issued as it is used.
+    maxAge: SESSION_MAX_AGE_SECONDS,
   },
   
   providers: [
@@ -726,6 +733,12 @@ export const authConfig = {
         token.name = user.name;
         token.email = user.email;
         token.image = user.image;
+        // The version this token is issued under; see `sessionVersion.ts`.
+        token.sv = typeof user.id === "string" ? ((await currentSessionVersion(user.id)) ?? 0) : 0;
+      } else if (typeof token.id === "string") {
+        // A token from before the password was reset, or for an account that
+        // has since been deleted, ends here: returning null signs it out.
+        if (!(await sessionVersionIsCurrent(token.id, token.sv))) return null;
       }
 
       // `useSession().update(...)` lets the *client* hand values to this callback.
