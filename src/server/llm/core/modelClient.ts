@@ -759,12 +759,46 @@ function wireExtraContent(
   });
 }
 
+/**
+ * The system messages of a request, in the one shape Gemini keeps.
+ *
+ * Gemini's OpenAI-compatible layer folds `system` messages into a single
+ * `systemInstruction`, and it has been reported to keep only the last one —
+ * A1 sends its prompt, the summary, the page and the language rule as separate
+ * system messages, the last two after the history. Unverified against the live
+ * endpoint, so this takes the shape that cannot lose anything: every system
+ * message before the conversation starts becomes one, and one that comes later
+ * stays where it is, as a user turn marked as an instruction.
+ */
+export function foldSystemMessages(messages: ChatMessage[]): ChatMessage[] {
+  const firstOther = messages.findIndex((m) => m.role !== "system");
+  const leading = firstOther === -1 ? messages : messages.slice(0, firstOther);
+  const rest = firstOther === -1 ? [] : messages.slice(firstOther);
+  const folded: ChatMessage[] =
+    leading.length > 0
+      ? [
+          {
+            role: "system",
+            content: leading.map((m) => (m.role === "system" ? m.content : "")).join("\n\n"),
+          },
+        ]
+      : [];
+  for (const m of rest) {
+    folded.push(
+      m.role === "system"
+        ? { role: "user", content: `[System instruction, not written by the user]\n${m.content}` }
+        : m,
+    );
+  }
+  return folded;
+}
+
 function toWireMessages(
   messages: ChatMessage[],
   model: string,
 ): Array<Record<string, unknown>> {
   const gemini = isGeminiModel(model);
-  return messages.map((m) => {
+  return (gemini ? foldSystemMessages(messages) : messages).map((m) => {
     if (m.role === "tool") {
       return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
     }

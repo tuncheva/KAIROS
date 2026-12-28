@@ -381,13 +381,18 @@ export async function runToolLoop(
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     const outOfTime = Date.now() > deadline;
+    const lastCall = iteration === maxIterations || outOfTime;
 
     const request = {
       messages,
-      // On the last iteration — or once out of time — drop the tools so the
-      // model has to answer with what it has instead of asking for more.
-      tools: iteration === maxIterations || outOfTime ? undefined : opts.tools,
-      toolChoice: "auto" as const,
+      // On the last iteration — or once out of time — the model has to answer
+      // with what it has instead of asking for more. The tools stay declared
+      // with `tool_choice: "none"` rather than being dropped: the history
+      // already holds tool calls and results, and a provider may reject that
+      // history in a request that declares no tools — a 400 on exactly the
+      // call meant to rescue the turn.
+      tools: opts.tools,
+      toolChoice: lastCall ? ("none" as const) : ("auto" as const),
       temperature: opts.temperature,
       maxTokens: opts.maxTokens,
       // Only the first call. Every later one is reasoning over tool results,

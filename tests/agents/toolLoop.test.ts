@@ -87,9 +87,14 @@ function run(overrides: Partial<Parameters<typeof runToolLoop>[0]> = {}) {
 }
 
 /** The request the loop made on its nth hop. `vi.fn()` mock args are untyped. */
-function requestAt(index: number): { tools?: unknown[]; maxTokens?: number } {
+function requestAt(index: number): {
+  tools?: unknown[];
+  toolChoice?: string;
+  maxTokens?: number;
+} {
   return chatCompletion.mock.calls[index]![0] as {
     tools?: unknown[];
+    toolChoice?: string;
     maxTokens?: number;
   };
 }
@@ -345,7 +350,9 @@ describe("runToolLoop", () => {
 
   /* ---- Bounds ---- */
 
-  it("drops the tools on the final iteration to force an answer", async () => {
+  it("forbids tool calls on the final iteration, keeping the tools declared", async () => {
+    // The history of the last call holds tool calls and tool results; a
+    // request that declares no tools beside them can be refused with a 400.
     chatCompletion
       .mockResolvedValueOnce(toolTurn("listTasks", { projectId: 7 }))
       .mockResolvedValueOnce(answerTurn("done"));
@@ -353,7 +360,9 @@ describe("runToolLoop", () => {
     await run({ maxIterations: 2 });
 
     expect(requestAt(0).tools).toHaveLength(1);
-    expect(requestAt(1).tools).toBeUndefined();
+    expect(requestAt(0).toolChoice).toBe("auto");
+    expect(requestAt(1).tools).toHaveLength(1);
+    expect(requestAt(1).toolChoice).toBe("none");
   });
 
   it("reports exhaustion rather than looping forever", async () => {
@@ -366,12 +375,12 @@ describe("runToolLoop", () => {
     expect(chatCompletion).toHaveBeenCalledTimes(3);
   });
 
-  it("stops sending tools once the wall clock is spent", async () => {
+  it("forbids tool calls once the wall clock is spent", async () => {
     chatCompletion.mockResolvedValueOnce(answerTurn("quick"));
 
     await run({ wallClockMs: -1 });
 
-    expect(requestAt(0).tools).toBeUndefined();
+    expect(requestAt(0).toolChoice).toBe("none");
   });
 });
 
