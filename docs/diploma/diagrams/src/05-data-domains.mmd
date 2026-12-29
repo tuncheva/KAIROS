@@ -1,13 +1,13 @@
 ---
-title: 59 таблици в 8 домейна
+title: 61 таблици в 8 домейна
 ---
 %% Фигура 5 – Домейни в релационния модел (проверка: всички таблици точно веднъж)
-%% 59 таблици в src/server/db/schemas, групирани в осем домейна, както казва текстът.
-%% Числото в скоби е броят таблици в домейна; сумата е 59. push_subscriptions е в Комуникация:
+%% 61 таблици в src/server/db/schemas (след миграции 0059 user_upload и 0060 ai_embedding_state; R4, 29.12.2026), групирани в осем домейна, както казва текстът.
+%% Числото в скоби е броят таблици в домейна; сумата е 61. push_subscriptions е в Комуникация:
 %% отделен файл pushSubscriptions.ts до notifications (Web Push за известията), както в Таблица 3.3.
 flowchart LR
-  subgraph D1["Потребители и достъп (7)"]
-    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow"]
+  subgraph D1["Потребители и достъп (8)"]
+    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow<br>user_upload"]
   end
   subgraph D2["Организации (6)"]
     d2["organizations · organization_members<br>organization_roles · organization_invites<br>organization_join_codes · invite_suppressions"]
@@ -24,9 +24,9 @@ flowchart LR
   subgraph D6["Комуникация (7)"]
     d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications<br>push_subscriptions"]
   end
-  subgraph D7["ИИ слой (17)"]
+  subgraph D7["ИИ слой (18)"]
     direction TB
-    d7["Разговори, памет и графици (7)<br>ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders"]
+    d7["Разговори, памет, графици и векторите (8)<br>ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders<br>ai_embedding_state"]
     d9["Чернови и прилагания на пишещите агенти (10)<br>agent_task_planner_drafts · agent_task_planner_applies<br>agent_notes_vault_drafts · agent_notes_vault_applies<br>agent_events_publisher_drafts · agent_events_publisher_applies<br>agent_org_admin_drafts · agent_org_admin_applies<br>agent_project_manager_drafts · agent_project_manager_applies"]
     d7 ~~~ d9
   end
