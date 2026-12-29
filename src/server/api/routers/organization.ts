@@ -2188,12 +2188,15 @@ export const organizationRouter = createTRPCRouter({
   getMyInvites: protectedProcedure.query(async ({ ctx }) => {
     // Get current user's email
     const [currentUser] = await ctx.db
-      .select({ email: users.email })
+      .select({ email: users.email, emailVerified: users.emailVerified })
       .from(users)
       .where(eq(users.id, ctx.session.user.id))
       .limit(1);
 
-    if (!currentUser?.email) return [];
+    // An invite is matched by address, so the address has to be proven first:
+    // otherwise whoever puts a stranger's email on an unconfirmed account (an
+    // Entra work tenant can) sees, and could take, the invites sent to them.
+    if (!currentUser?.email || !currentUser.emailVerified) return [];
 
     const invites = await ctx.db
       .select({
@@ -2245,13 +2248,23 @@ export const organizationRouter = createTRPCRouter({
     .input(z.object({ inviteId: z.number() }))
     .mutation(async ({ ctx, input }) => {
       const [currentUser] = await ctx.db
-        .select({ email: users.email })
+        .select({ email: users.email, emailVerified: users.emailVerified })
         .from(users)
         .where(eq(users.id, ctx.session.user.id))
         .limit(1);
 
       if (!currentUser?.email) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "No email on account" });
+      }
+
+      // Same rule as `getMyInvites`. The emailed-link path
+      // (`acceptInviteByToken`) does not need it: holding the token is itself
+      // proof that the person reads that mailbox.
+      if (!currentUser.emailVerified) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Confirm your email address before accepting invitations sent to it.",
+        });
       }
 
       const [invite] = await ctx.db

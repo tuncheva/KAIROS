@@ -169,31 +169,32 @@ describe("privacy policy — what the code does", () => {
     expect(retention).not.toContain("no such limit applies to any account today");
   });
 
-  it("describes JWT sessions, whose lifetime is the Auth.js default", () => {
+  it("describes JWT sessions, with the lifetime the auth config sets", () => {
     const config = readSrc("server/auth/config.ts");
     const sessionBlock = /session:\s*\{([\s\S]*?)\}/.exec(config)?.[1] ?? "";
     expect(sessionBlock).toContain('strategy: "jwt"');
-    // `maxAge` unset means Auth.js's 30 days. If it is set, the policy's
-    // SESSION_MAX_AGE_DAYS has to follow it.
-    expect(sessionBlock).not.toContain("maxAge");
-    expect(SESSION_MAX_AGE_DAYS).toBe(30);
+    expect(sessionBlock).toContain("maxAge: SESSION_MAX_AGE_SECONDS");
+    const days = /SESSION_MAX_AGE_SECONDS = (\d+) \* 24 \* 60 \* 60/.exec(config)?.[1];
+    expect(Number(days)).toBe(SESSION_MAX_AGE_DAYS);
 
     const signingIn = render(facts()).section("signing-in");
     expect(signingIn).toContain("JSON Web Token");
     expect(signingIn).toContain("Kairos keeps no list of sessions on its server");
     expect(signingIn).toContain(`up to ${SESSION_MAX_AGE_DAYS} days`);
     expect(signingIn).not.toContain("stored server-side");
+    expect(signingIn).toContain("Resetting your password ends every session");
   });
 
   it("says uploaded files outlive the account exactly while the deletion leaves them", () => {
     const settings = readSrc("server/api/routers/settings.ts");
     const deletion = settings.slice(settings.indexOf("deleteAllData:"));
-    const deletesFiles = deletion.includes('deleteFiles');
+    const deletesFiles = deletion.includes('deleteFiles') || deletion.includes('deleteUserFiles(');
 
     const retention = render(facts()).section("retention");
     // When account deletion starts removing the files from UploadThing, this
     // fails until the policy stops saying they stay.
     expect(retention.includes("files themselves are not yet removed")).toBe(!deletesFiles);
+    expect(retention.includes("are deleted from our file storage provider")).toBe(deletesFiles);
   });
 
   it("lists the cookies without claiming there are only three", () => {

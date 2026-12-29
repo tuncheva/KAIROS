@@ -355,8 +355,22 @@
     {
       "idx": 58,
       "version": "7",
-      "when": 1798488796230,
-      "tag": "0058_embedding_state",
+      "when": 1798487487794,
+      "tag": "0058_session_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798488197678,
+      "tag": "0059_user_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1798577735878,
+      "tag": "0060_embedding_state",
       "breakpoints": true
     }
   ]

@@ -15,6 +15,8 @@ import superjson from "superjson";
 import { ZodError } from "zod";
 
 import { verifyApiKey } from "~/server/api/apiKeys";
+import { enforceApiKeyLimits } from "~/server/api/apiKeyGuard";
+import { entitlementsForUser } from "~/server/billing/entitlements";
 import { clientErrorMessage } from "~/server/api/errorMasking";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
@@ -48,8 +50,9 @@ export const createTRPCContext = async (opts: { headers: Headers }) => {
   // 2. **A cookie always wins.** If both are present the cookie is used, so a
   //    stray header cannot escalate or impersonate inside a signed-in browser.
   //
-  // `apiKeyId` is carried on the context so the rate limiter can meter the key
-  // rather than only the user — see `withApiKeyLimit`.
+  // `apiKeyId` is carried on the context so `protectedProcedure` can apply the
+  // key's own limits — blocked procedures, the plan check and a per-key rate
+  // limit, see `~/server/api/apiKeyGuard`.
   if (!session?.user?.id) {
     const keyed = await verifyApiKey(bearerFrom(opts.headers));
     if (keyed) {
@@ -181,9 +184,20 @@ export const publicProcedure = t.procedure.use(timingMiddleware);
  */
 export const protectedProcedure = t.procedure
   .use(timingMiddleware)
-  .use(async ({ ctx, next }) => {
+  .use(async ({ ctx, next, path }) => {
     if (!ctx.session?.user) {
       throw new TRPCError({ code: "UNAUTHORIZED" });
+    }
+
+    // A key stands in for a signed-in user only within limits; see
+    // `~/server/api/apiKeyGuard`.
+    const userId = ctx.session.user.id;
+    if (ctx.apiKeyId != null) {
+      await enforceApiKeyLimits({
+        path,
+        apiKeyId: ctx.apiKeyId,
+        hasApiAccess: async () => (await entitlementsForUser(userId)).apiAccess,
+      });
     }
 
     return next({

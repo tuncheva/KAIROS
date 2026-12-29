@@ -4,6 +4,7 @@ import { twoFactorChallenges, users } from "~/server/db/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import * as argon2 from "argon2";
 import { TRPCError } from "@trpc/server";
+import { bumpSessionVersion } from "~/server/auth/sessionVersion";
 import { sendWelcomeEmail, sendPasswordResetCode, sendEmailVerification } from "~/server/email/email";
 import {
   consumeVerificationToken,
@@ -411,6 +412,10 @@ export const authRouter = createTRPCRouter({
         .update(users)
         .set({ password: hashedPassword, updatedAt: new Date() })
         .where(eq(users.id, user.id));
+
+      // Whoever was signed in with the old password — the reason people reset
+      // it — is signed out on their next request.
+      await bumpSessionVersion(ctx.db, user.id);
 
       // A sign-in half-finished with the old password must not survive it.
       await ctx.db

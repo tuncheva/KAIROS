@@ -4,6 +4,7 @@ import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import { type DefaultSession, type NextAuthConfig } from "next-auth";
 import { CredentialsSignin } from "next-auth";
 import Google from "next-auth/providers/google";
+import { currentSessionVersion, sessionVersionIsCurrent } from "./sessionVersion";
 import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id";
 import Credentials from "next-auth/providers/credentials";
 import { cookies } from "next/headers";
@@ -68,6 +69,9 @@ import {
  * `code` reaches the browser, so neither string carries anything the caller
  * has not already proven they know.
  */
+/** How long a session lasts without being used. */
+export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
+
 export const SIGN_IN_UNVERIFIED = "EMAIL_UNVERIFIED";
 export const SIGN_IN_LOCKED = "ACCOUNT_LOCKED";
 
@@ -158,6 +162,9 @@ export const authConfig = {
 
   session: {
     strategy: "jwt" as const,
+    // Two weeks rather than NextAuth's default of thirty days. Sliding: an
+    // active session is re-issued as it is used.
+    maxAge: SESSION_MAX_AGE_SECONDS,
   },
   
   providers: [
@@ -605,6 +612,19 @@ export const authConfig = {
           return false;
         }
 
+        // No row yet, and nothing proves the address: refuse rather than create
+        // one. A new account would carry an address its holder never showed to
+        // be theirs, and invites, note shares and collaborator lookups all go by
+        // address — a tenant admin could pre-empt a person who has been invited
+        // but has not signed up yet. They can register with a password instead,
+        // which confirms the address by email.
+        if (!linkedAlready && !existingByEmail && !emailProven) {
+          log.warn("refused OAuth sign-up without a proven address", {
+            provider: account?.provider,
+          });
+          return false;
+        }
+
         if (!linkedAlready && existingByEmail && !existingByEmail.emailVerified) {
           // The row exists but was never confirmed. Refusing outright was a dead
           // end for the ordinary case that produces it: someone signs up with a
@@ -713,6 +733,12 @@ export const authConfig = {
         token.name = user.name;
         token.email = user.email;
         token.image = user.image;
+        // The version this token is issued under; see `sessionVersion.ts`.
+        token.sv = typeof user.id === "string" ? ((await currentSessionVersion(user.id)) ?? 0) : 0;
+      } else if (typeof token.id === "string") {
+        // A token from before the password was reset, or for an account that
+        // has since been deleted, ends here: returning null signs it out.
+        if (!(await sessionVersionIsCurrent(token.id, token.sv))) return null;
       }
 
       // `useSession().update(...)` lets the *client* hand values to this callback.

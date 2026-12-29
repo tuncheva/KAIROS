@@ -10,8 +10,9 @@
  *
  * **Bounded.** A user-supplied URL is a request this server makes on someone
  * else's behalf, which is an SSRF surface. The URL is validated at the boundary,
- * the request has a hard timeout, and the response is read only far enough to log
- * a diagnosis.
+ * the host is resolved and every address checked at delivery (and the socket
+ * connects only to what was checked), the request has a hard timeout, and of the
+ * response only the status code is kept.
  *
  * **Self-limiting.** Failures are counted and a persistently dead endpoint is
  * disabled. A webhook that posts to a gone host on every workspace change is an
@@ -21,7 +22,11 @@
 
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import dns from "node:dns";
+import https from "node:https";
+import net from "node:net";
+
+import { and, eq } from "drizzle-orm";
 
 import { db } from "~/server/db";
 import { webhookDeliveries, webhooks } from "~/server/db/schema";
@@ -30,6 +35,7 @@ import { createLogger } from "~/server/logger";
 import {
   generateWebhookSecret,
   isAllowedWebhookUrl,
+  isPublicAddress,
   signPayload,
 } from "./webhookSecurity";
 
@@ -51,14 +57,79 @@ const TIMEOUT_MS = 5_000;
 /** Consecutive failed deliveries before the webhook is switched off. */
 const MAX_FAILURES = 10;
 
-/** How much of a response body is kept for diagnosis. */
-const DETAIL_LIMIT = 500;
-
 export interface DeliveryOutcome {
   ok: boolean;
   statusCode: number | null;
   attempts: number;
   detail: string | null;
+}
+
+/** Resolves a hostname to every address it has. Replaceable in tests. */
+type Resolver = (hostname: string) => Promise<{ address: string; family: number }[]>;
+
+const systemResolver: Resolver = (hostname) =>
+  dns.promises.lookup(hostname, { all: true, verbatim: true });
+
+let resolveHost: Resolver = systemResolver;
+
+/** Test seam: answer DNS lookups for deliveries; `null` restores the system resolver. */
+export function __setWebhookResolver(resolver: Resolver | null): void {
+  resolveHost = resolver ?? systemResolver;
+}
+
+class BlockedAddressError extends Error {
+  readonly code = "EWEBHOOKBLOCKED";
+}
+
+/**
+ * The `lookup` the socket connects with. It resolves the name once, refuses the
+ * delivery if *any* address is not public, and hands the socket exactly the
+ * addresses it checked — so the connection cannot land somewhere the check did
+ * not see, however the DNS answer changes in between.
+ */
+function checkedLookup(
+  hostname: string,
+  options: { all?: boolean },
+  callback: (
+    err: NodeJS.ErrnoException | null,
+    address: string | { address: string; family: number }[],
+    family?: number,
+  ) => void,
+): void {
+  resolveHost(hostname).then(
+    (addresses) => {
+      if (addresses.length === 0) {
+        callback(Object.assign(new Error("no address"), { code: "ENOTFOUND" }), "");
+        return;
+      }
+      if (addresses.some((a) => !isPublicAddress(a.address))) {
+        callback(new BlockedAddressError("non-public address"), "");
+        return;
+      }
+      if (options.all) callback(null, addresses);
+      else callback(null, addresses[0]!.address, addresses[0]!.family);
+    },
+    (err: NodeJS.ErrnoException) => callback(err, ""),
+  );
+}
+
+const BLOCKED_DETAIL = "Refused: the host resolves to a private or internal address.";
+
+/** What the delivery log says about a failed request: never the receiver's words. */
+function describeFailure(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === "EWEBHOOKBLOCKED") return BLOCKED_DETAIL;
+  if (code === "ETIMEDOUT") return "Timed out.";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "The host could not be resolved.";
+  if (code === "ECONNREFUSED") return "The connection was refused.";
+  if (
+    (typeof code === "string" && code.startsWith("ERR_TLS")) ||
+    code === "CERT_HAS_EXPIRED" ||
+    code === "DEPTH_ZERO_SELF_SIGNED_CERT"
+  ) {
+    return "The TLS certificate was not accepted.";
+  }
+  return "The request failed.";
 }
 
 async function attemptOnce(input: {
@@ -74,44 +145,60 @@ async function attemptOnce(input: {
     body: input.body,
   });
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  // Rows from before a tightening of the URL rule are re-checked here.
+  if (!isAllowedWebhookUrl(input.url)) {
+    return { ok: false, statusCode: null, detail: describeFailure({ code: "EWEBHOOKBLOCKED" }) };
+  }
+  const url = new URL(input.url);
+  const literal = url.hostname.replace(/^\[|\]$/g, "");
+  // An IP literal never reaches `lookup`, so it is checked here.
+  if (net.isIP(literal) && !isPublicAddress(literal)) {
+    return { ok: false, statusCode: null, detail: describeFailure({ code: "EWEBHOOKBLOCKED" }) };
+  }
 
-  try {
-    const response = await fetch(input.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Kairos-Event": input.event,
-        "X-Kairos-Timestamp": String(timestamp),
-        "X-Kairos-Signature": `sha256=${signature}`,
-        "User-Agent": "KAIROS-Webhook/1",
+  return new Promise((resolve) => {
+    const request = https.request(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(input.body),
+          "X-Kairos-Event": input.event,
+          "X-Kairos-Timestamp": String(timestamp),
+          "X-Kairos-Signature": `sha256=${signature}`,
+          "User-Agent": "KAIROS-Webhook/1",
+        },
+        lookup: checkedLookup as unknown as typeof dns.lookup,
+        // `https.request` never follows redirects: a 302 to a private address
+        // is recorded as a 302, not walked.
       },
-      body: input.body,
-      signal: controller.signal,
-      // No redirect following: a 302 to a private address would walk straight
-      // around `isAllowedWebhookUrl`, which only ever saw the original URL.
-      redirect: "manual",
+      (response) => {
+        // Only the status is kept. The body is the receiver's to say, and the
+        // delivery log is shown to the user — keeping it would turn a webhook
+        // into a way to read whatever the server can reach.
+        response.resume();
+        clearTimeout(timer);
+        const status = response.statusCode ?? null;
+        resolve({ ok: status !== null && status >= 200 && status < 300, statusCode: status, detail: null });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      request.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }));
+    }, TIMEOUT_MS);
+
+    request.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, statusCode: null, detail: describeFailure(err) });
     });
 
-    const text = await response.text().catch(() => "");
-
-    return {
-      ok: response.status >= 200 && response.status < 300,
-      statusCode: response.status,
-      detail: text.slice(0, DETAIL_LIMIT) || null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      statusCode: null,
-      detail:
-        err instanceof Error ? err.message.slice(0, DETAIL_LIMIT) : "request failed",
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+    request.end(input.body);
+  });
 }
+
+/** Exposed for tests: one delivery attempt, without retries or the database. */
+export const __attemptWebhook = attemptOnce;
 
 /** Whether a failure is worth trying again. */
 function isRetryable(statusCode: number | null): boolean {
@@ -158,6 +245,8 @@ export async function deliverWebhook(input: {
     });
 
     if (last.ok) break;
+    // A refused address will be refused again.
+    if (last.detail === BLOCKED_DETAIL) break;
     if (!isRetryable(last.statusCode)) break;
 
     const delay = RETRY_DELAYS_MS[i];
@@ -229,7 +318,8 @@ export async function dispatchEvent(input: {
       failureCount: webhooks.failureCount,
     })
     .from(webhooks)
-    .where(eq(webhooks.userId, input.userId));
+    // A webhook switched off — by its owner, or after `MAX_FAILURES` — gets nothing.
+    .where(and(eq(webhooks.userId, input.userId), eq(webhooks.enabled, true)));
 
   for (const row of rows) {
     // An empty filter means everything — the useful default for someone wiring up
@@ -256,6 +346,37 @@ export async function dispatchEvent(input: {
       log.error("webhook dispatch threw", { webhookId: row.id, err });
     }
   }
+}
+
+/**
+ * The events a webhook receives. Each is sent to the webhooks of the person
+ * whose action caused it — never to anyone else's — so a payload carries nothing
+ * that person could not already see.
+ */
+export const WEBHOOK_EVENTS = [
+  "task.created",
+  "task.status_changed",
+  "project.created",
+  "event.created",
+] as const;
+
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
+
+/**
+ * Send an event to the actor's webhooks without holding up the request.
+ *
+ * Delivery can take several seconds (retries, a slow receiver), and a webhook
+ * failing must never fail the action that caused it, so this neither awaits nor
+ * throws.
+ */
+export function emitWebhookEvent(input: {
+  userId: string;
+  event: WebhookEvent;
+  payload: Record<string, unknown>;
+}): void {
+  void dispatchEvent(input).catch((err: unknown) => {
+    log.error("webhook dispatch failed", { event: input.event, err });
+  });
 }
 
 /** Exposed for tests. */

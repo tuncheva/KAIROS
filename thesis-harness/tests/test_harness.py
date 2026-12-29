@@ -473,6 +473,87 @@ def pr_body(impact: str) -> str:
             "## Documentation impact\n<!-- one line per section -->\n" + impact + "\n\n## Left open\n- nothing\n")
 
 
+def _docx_font_only_in_doc_defaults(path: Path, paragraphs: int = 3, text: str = "Основен текст на дипломната.") -> None:
+    """A document whose Normal style has no font: Times New Roman 12 sits in docDefaults."""
+    d = docx.Document()
+    styles = d.styles.element
+    rpr = styles.find(qn("w:docDefaults")).find(qn("w:rPrDefault")).find(qn("w:rPr"))
+    for child in list(rpr):
+        if child.tag in (qn("w:rFonts"), qn("w:sz"), qn("w:szCs")):
+            rpr.remove(child)
+    fonts = rpr.makeelement(qn("w:rFonts"), {qn("w:ascii"): "Times New Roman", qn("w:hAnsi"): "Times New Roman"})
+    size = rpr.makeelement(qn("w:sz"), {qn("w:val"): "24"})
+    rpr.append(fonts)
+    rpr.append(size)
+    normal = d.styles["Normal"]
+    normal.font.name = None
+    normal.font.size = None
+    for _ in range(paragraphs):
+        d.add_paragraph(text)
+    d.save(str(path))
+
+
+class RequirementInstrumentsTest(unittest.TestCase):
+    """The measuring instruments behind requirement rules, on fixture documents."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_check(self, check_id: str, path: Path, **options):
+        from types import SimpleNamespace
+        from thesis_harness.checks import load_checks
+        cls = load_checks([])[check_id]
+        return list(cls().run(SimpleNamespace(source_path=path, options=options)))
+
+    def test_body_font_reads_doc_defaults(self):
+        path = self.tmp / "defaults.docx"
+        _docx_font_only_in_doc_defaults(path)
+        self.assertEqual(self.run_check("req.body-font", path, name="Times New Roman", size_pt=12), [])
+
+    def test_body_font_still_catches_a_wrong_font(self):
+        path = self.tmp / "wrong.docx"
+        _docx_font_only_in_doc_defaults(path)
+        d = docx.Document(str(path))
+        for p in d.paragraphs:
+            for r in p.runs:
+                r.font.name = "Arial"
+        d.save(str(path))
+        found = self.run_check("req.body-font", path, name="Times New Roman", size_pt=12)
+        self.assertEqual(len(found), 1)
+        self.assertIn("Times New Roman 12.0 пт", found[0].message)  # the style itself resolves correctly
+
+    def test_std_pages_counts_characters(self):
+        path = self.tmp / "long.docx"
+        _docx_font_only_in_doc_defaults(path, paragraphs=40, text="x" * 900)  # 36 000 chars = 20 pages
+        self.assertEqual(self.run_check("req.std-pages", path, min=15), [])
+        found = self.run_check("req.std-pages", path, min=30)
+        self.assertEqual(found[0].severity, "error")
+        self.assertIn("20.0 стандартни страници", found[0].message)
+
+    def test_page_count_does_not_trust_a_stale_app_xml(self):
+        path = self.tmp / "stale.docx"
+        _docx_font_only_in_doc_defaults(path, paragraphs=40, text="x" * 900)
+        import zipfile
+        stale = self.tmp / "stale2.docx"
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(stale, "w") as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename == "docProps/app.xml":
+                    import re as _re
+                    text = data.decode("utf-8")
+                    text = _re.sub(r"<Pages>\d+</Pages>", "<Pages>2</Pages>", text) if "<Pages>" in text \
+                        else text.replace("</Properties>", "<Pages>2</Pages></Properties>")
+                    data = text.encode("utf-8")
+                dst.writestr(item, data)
+        found = self.run_check("req.page-count", stale, min=30)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].severity, "warning")
+        self.assertIn("остаряла", found[0].message)
+
+
 class ChangesTest(unittest.TestCase):
     """PR descriptions → ledger → leads on the thesis sections they make stale."""
 

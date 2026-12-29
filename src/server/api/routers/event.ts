@@ -15,6 +15,7 @@ import { type NewEvent } from "~/server/db/schema";
 import type { db as Database } from "~/server/db";
 import { ts } from "~/server/db/timestamp";
 import { TRPCError } from "@trpc/server";
+import { emitWebhookEvent } from "~/server/api/webhooks";
 import {
   emitEventCreated,
   emitEventDeleted,
@@ -349,6 +350,11 @@ export const eventRouter = createTRPCRouter({
       /* The one moment a live feed exists for, and the one moment that used to
          emit nothing. Followers of this host can now see it arrive. */
       emitEventCreated({ eventId: created.id, hostId: createdById });
+      emitWebhookEvent({
+        userId: createdById,
+        event: "event.created",
+        payload: { eventId: created.id, title: fields.title },
+      });
 
       return { success: true, eventId: created.id };
     }),
