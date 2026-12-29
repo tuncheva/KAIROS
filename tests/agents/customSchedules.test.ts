@@ -4,9 +4,9 @@
  * The prompt is user text that runs on a timer with nobody watching, which makes
  * two properties load-bearing.
  *
- * **It cannot write.** The tool list is A1's read-only allowlist *minus* the two
- * tools A1 holds that do write — `rememberFact` and `forgetFact`, which reach the
- * caller's own preference rows. A1's read-only claim is about workspace data, and
+ * **It cannot write.** The tool list is A1's allowlist *minus* the tools A1
+ * holds that do write — memory (`rememberFact`, `forgetFact`) and reminders
+ * (`scheduleReminder`, `cancelReminder`), which reach the caller's own rows. A1's read-only claim is about workspace data, and
  * that carve-out is fine for an interactive turn and wrong on a timer.
  *
  * The exclusion is asserted in both directions: that the two are absent from what
@@ -33,22 +33,40 @@ const loopResult = {
   exhausted: false,
 };
 
-vi.mock("~/server/llm/core/toolLoop", () => ({
-  runToolLoop: (opts: Record<string, unknown>) => {
-    loopCalls.push(opts);
-    if (loopResult.content === "__throw__") {
-      return Promise.reject(new Error("model unavailable"));
-    }
-    return Promise.resolve(loopResult);
-  },
-}));
+// No Redis and no real environment: the limiter is only asked which window
+// it is charging.
+vi.mock("~/env", () => ({ env: { AI_RATE_LIMIT: 50 } }));
 
-const {
-  runCustomSchedule,
-  MAX_PROMPT_CHARS,
-  SCHEDULED_TOOL_ALLOWLIST,
-} = await import("~/server/llm/scheduled/customSchedules");
-const { a1WorkspaceConciergeProfile } = await import(
+/** What the run's frame looked like from inside the loop. */
+const frame = { system: false, callsAllowed: 0 };
+
+vi.mock("~/server/llm/core/toolLoop", async () => {
+  const { isSystemAiBudget } = await import("~/server/security/rateLimit");
+  const { chargeModelCall } = await import("~/server/llm/core/runBudget");
+  return {
+    runToolLoop: (opts: Record<string, unknown>) => {
+      loopCalls.push(opts);
+      frame.system = isSystemAiBudget();
+      frame.callsAllowed = 0;
+      try {
+        for (let i = 0; i < 20; i++) {
+          chargeModelCall();
+          frame.callsAllowed++;
+        }
+      } catch {
+        // The ceiling refused the next call.
+      }
+      if (loopResult.content === "__throw__") {
+        return Promise.reject(new Error("model unavailable"));
+      }
+      return Promise.resolve(loopResult);
+    },
+  };
+});
+
+const { runCustomSchedule, MAX_PROMPT_CHARS, SCHEDULED_TOOL_ALLOWLIST } =
+  await import("~/server/llm/scheduled/customSchedules");
+const { A1_WRITE_TOOLS, a1WorkspaceConciergeProfile } = await import(
   "~/server/llm/profiles/a1WorkspaceConcierge"
 );
 
@@ -136,9 +154,46 @@ describe("what a saved question can reach", () => {
 
     for (const { name } of tools) {
       expect(name).not.toMatch(
-        /^(create|update|delete|remove|apply|assign|set|remember|forget)/i,
+        /^(create|update|delete|remove|apply|assign|set|remember|forget|schedule|cancel)/i,
       );
     }
+  });
+
+  it("withholds every tool A1 holds that writes, reminders included", async () => {
+    // A prefix check missed `scheduleReminder` and `cancelReminder`: a saved
+    // question could create and cancel reminders with nobody watching. The list
+    // of A1's writes is named once, and every entry must be absent here.
+    reset();
+    await run();
+
+    const tools = (loopCalls[0]?.tools as Array<{ name: string }>).map(
+      (t) => t.name,
+    );
+    const registry = loopCalls[0]?.registry as Record<string, unknown>;
+
+    expect([...A1_WRITE_TOOLS].sort()).toEqual([
+      "cancelReminder",
+      "forgetFact",
+      "rememberFact",
+      "scheduleReminder",
+    ]);
+    for (const name of A1_WRITE_TOOLS) {
+      expect(a1WorkspaceConciergeProfile.draftToolAllowlist).toContain(name);
+      expect(tools).not.toContain(name);
+      expect(Object.hasOwn(registry, name)).toBe(false);
+    }
+    // Reading reminders is still a read.
+    expect(tools).toContain("listReminders");
+  });
+
+  it("charges the system window and stops at the scheduled call ceiling", async () => {
+    // ADR-0010: the loop's later iterations belong to the system window, not
+    // the user's interactive one. ADR-0011: at most 6 model calls per run.
+    reset();
+    await run();
+
+    expect(frame.system).toBe(true);
+    expect(frame.callsAllowed).toBe(6);
   });
 
   it("caps how many tool calls one unattended run may make", async () => {

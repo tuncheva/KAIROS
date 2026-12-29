@@ -1295,3 +1295,68 @@ describe("modelClient — streaming", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", content: "split" });
   });
 });
+
+/**
+ * Gemini's OpenAI layer folds `system` messages into one instruction and has
+ * been reported to keep only the last. A1 sends four, two after the history.
+ */
+describe("modelClient — system messages on Gemini", () => {
+  const TURN = [
+    { role: "system" as const, content: "You are the concierge." },
+    { role: "system" as const, content: "Summary: earlier turns." },
+    { role: "user" as const, content: "Earlier question" },
+    { role: "assistant" as const, content: "Earlier answer" },
+    { role: "system" as const, content: "Reply in Bulgarian." },
+    { role: "user" as const, content: "Здравей" },
+  ];
+
+  it("sends one system message and keeps the later ones in place as instructions", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: TURN, model: "gemini-3.5-flash-lite" });
+
+    const sent = requestBody(0).messages as Array<{ role: string; content: string }>;
+    expect(sent.filter((m) => m.role === "system")).toHaveLength(1);
+    expect(sent[0]!.content).toContain("You are the concierge.");
+    expect(sent[0]!.content).toContain("Summary: earlier turns.");
+    expect(sent.map((m) => m.role)).toEqual(["system", "user", "assistant", "user", "user"]);
+    expect(sent[3]!.content).toContain("Reply in Bulgarian.");
+    expect(sent[3]!.content).toMatch(/^\[System instruction/);
+    expect(sent[4]).toEqual({ role: "user", content: "Здравей" });
+  });
+
+  it("leaves other providers' messages as they are", async () => {
+    fetchMock.mockResolvedValue(completion({ role: "assistant", content: "ok" }));
+
+    await chatCompletion({ messages: TURN, model: "primary-model" });
+
+    const sent = requestBody(0).messages as Array<{ role: string }>;
+    expect(sent.map((m) => m.role)).toEqual(TURN.map((m) => m.role));
+  });
+});
+
+describe("modelClient — a spent quota", () => {
+  it("tells a quota from an outage once the chain runs out", async () => {
+    // 429 without Retry-After on every candidate: the quota is gone.
+    fetchMock.mockImplementation(() => errorResponse(429));
+    const { LlmQuotaExceededError } = await import("~/server/llm/core/modelClient");
+    const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
+
+    const err = await chatCompletion({ messages: USER }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(LlmQuotaExceededError);
+    // Still "unavailable" to every caller that only asks whether the model answered.
+    expect(err).toBeInstanceOf(LlmUnavailableError);
+    expect(aiErrorCode(err)).toBe("AI_QUOTA");
+  });
+
+  it("keeps an outage an outage", async () => {
+    fetchMock.mockImplementation(() => errorResponse(503));
+    const { aiErrorCode } = await import("~/server/llm/core/errorCodes");
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1000 });
+
+    const err = await chatCompletion({ messages: USER }).catch((e: unknown) => e);
+
+    expect(aiErrorCode(err)).toBe("AI_UNAVAILABLE");
+  });
+});

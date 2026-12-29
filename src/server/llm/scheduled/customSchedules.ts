@@ -7,12 +7,11 @@
  * machinery for asking something on a schedule already exists.
  *
  * **What a custom run may do is the whole design.** It executes against A1's
- * read-only tool set with no write tools bound at all. That is not a policy
- * applied here so much as a property already established elsewhere: A1 cannot
- * create, change or delete workspace data, and the two tools it holds that write
- * anything write to the caller's own preference rows. A schedule firing while
- * nobody is watching is precisely the situation where "it can only look" is worth
- * having, and reusing the invariant is stronger than inventing a second one.
+ * read tools with no write tool bound at all. A1 cannot create, change or
+ * delete workspace data; the four tools it holds that write anything
+ * (`A1_WRITE_TOOLS`: memory and reminders) write to the caller's own rows, and
+ * they are subtracted here. A schedule firing while nobody is watching is
+ * precisely the situation where "it can only look" is worth having.
  *
  * The prompt is also not free text handed straight to the model. It arrives
  * inside a system prompt that states what it is — a saved question from the
@@ -27,7 +26,11 @@ import { toPlainText } from "~/server/llm/core/plainText";
 import type { TRPCContext } from "~/server/api/trpc";
 import { createLogger } from "~/server/logger";
 import { runToolLoop } from "~/server/llm/core/toolLoop";
-import { a1WorkspaceConciergeProfile } from "~/server/llm/profiles/a1WorkspaceConcierge";
+import { asScheduledRun } from "./scheduledRun";
+import {
+  A1_WRITE_TOOLS,
+  a1WorkspaceConciergeProfile,
+} from "~/server/llm/profiles/a1WorkspaceConcierge";
 import { A1_READ_TOOLS } from "~/server/llm/tools/a1/readTools";
 import { toolDefinitionsFor } from "~/server/llm/tools/a1/toolDefinitions";
 import {
@@ -52,23 +55,23 @@ const MAX_ITERATIONS = 6;
 /**
  * Tools withheld from an unattended run, even though A1 holds them.
  *
- * A1 is described as read-only, and for workspace data it is — but its allowlist
- * includes `rememberFact` and `forgetFact`, which write to and delete from the
- * caller's own preference rows. That carve-out is sound for an interactive turn
- * and wrong here, for the reason `memory.ts` states as its first rule: nothing is
- * written by inference, and a row exists only because the user asked for it *in as
- * many words*.
+ * A1 is described as reading the workspace and writing only to the user's
+ * memory and reminders. That carve-out is sound for an interactive turn and
+ * wrong here, for the reason `memory.ts` states as its first rule: nothing is
+ * written by inference, and a row exists only because the user asked for it *in
+ * as many words*.
  *
  * In a scheduled run there is nobody saying anything. The only text is a prompt
- * saved weeks ago, so a `rememberFact` call would be memory written by inference
- * by definition — and `forgetFact` is worse, since it would let a saved question
- * quietly delete the user's memory on a timer.
+ * saved weeks ago, so a `rememberFact` or `scheduleReminder` call would be a
+ * write by inference by definition — and `forgetFact` / `cancelReminder` are
+ * worse, since they would let a saved question quietly delete the user's memory
+ * or reminders on a timer.
  *
  * Subtracted from A1's list rather than replaced by a hand-written one, so a read
- * tool added to the concierge becomes available here automatically and a *write*
- * tool has to be named to get through.
+ * tool added to the concierge becomes available here automatically; a new write
+ * tool belongs in `A1_WRITE_TOOLS`, which the test checks against.
  */
-const WITHHELD_FROM_SCHEDULES = new Set<string>(["rememberFact", "forgetFact"]);
+const WITHHELD_FROM_SCHEDULES = new Set<string>(A1_WRITE_TOOLS);
 
 /** The read-only surface an unattended saved question may reach. */
 export const SCHEDULED_TOOL_ALLOWLIST =
@@ -82,7 +85,7 @@ export const SCHEDULED_TOOL_ALLOWLIST =
  * Filtering the *definitions* is not sufficient, and this is the part that would
  * have been easy to get wrong. `runToolLoop` decides whether a call is permitted
  * by looking the name up in `registry` — the definitions list is only what the
- * model is *told* about. A model that named `rememberFact` anyway, whether by
+ * model is *told* about. A model that named `scheduleReminder` anyway, whether by
  * hallucination or because a saved prompt talked it into trying, would have found
  * it present and had it run.
  *
@@ -149,7 +152,10 @@ export async function runCustomSchedule(input: {
   const prompt = input.prompt.slice(0, MAX_PROMPT_CHARS);
 
   try {
-    const result = await runToolLoop({
+    // Charged to the system window and bounded by the scheduled ceilings
+    // (ADR-0010, ADR-0011): without the frame, the loop's later iterations
+    // were charged to the user's interactive budget.
+    const result = await asScheduledRun(() => runToolLoop({
       ctx: input.ctx,
       userId: input.userId,
       messages: [
@@ -168,7 +174,7 @@ export async function runCustomSchedule(input: {
           content: `--- BEGIN SAVED QUESTION ---\n${prompt}\n--- END SAVED QUESTION ---`,
         },
       ],
-      // The concierge's read surface minus the two tools that write — see
+      // The concierge's read surface minus the tools that write — see
       // `WITHHELD_FROM_SCHEDULES`. A saved question can look at everything the
       // user could look at, and change nothing at all.
       tools: toolDefinitionsFor(SCHEDULED_TOOL_ALLOWLIST),
@@ -177,7 +183,7 @@ export async function runCustomSchedule(input: {
       temperature: 0.3,
       maxTokens: 1_500,
       purpose: "a6.customSchedule",
-    });
+    }));
 
     const text = toPlainText(result.content);
 

@@ -41,6 +41,7 @@ import { entitlementsForUser } from "~/server/billing/entitlements";
 import { sendBriefEmail } from "~/server/email/email";
 
 import { runCustomSchedule } from "./customSchedules";
+import { asScheduledRun, scheduleErrorCode } from "./scheduledRun";
 import {
   collectPrepFacts,
   fallbackPrep,
@@ -268,7 +269,7 @@ async function deliver(
 
   if (wantsEmail) {
     if (!input.email) {
-      emailError = "No email address on the account";
+      emailError = "EMAIL_MISSING";
     } else {
       const sent = await sendBriefEmail({
         email: input.email,
@@ -276,7 +277,7 @@ async function deliver(
         heading: input.title,
         body: input.message,
       });
-      if (!sent) emailError = "Email delivery failed";
+      if (!sent) emailError = "EMAIL_FAILED";
     }
   }
 
@@ -301,7 +302,7 @@ async function deliver(
         .set({
           channel: "app",
           channelFailures: 0,
-          lastError: `${emailError} ${String(failures)} times in a row — email delivery turned off`,
+          lastError: "EMAIL_TURNED_OFF",
           updatedAt: new Date(),
         })
         .where(eq(aiSchedules.id, target.scheduleId));
@@ -572,12 +573,14 @@ async function runDueMeetingPreps(now: Date): Promise<CustomReport> {
 
       const allowed = await consumeSystemRateLimit(row.userId);
       const message = allowed
-        ? await writePrep({
-            facts,
-            userName: user.name,
-            locale: user.language as SupportedLocale,
-            agentName: agentNameFor("meeting_prep", agents.names),
-          })
+        ? await asScheduledRun(() =>
+            writePrep({
+              facts,
+              userName: user.name,
+              locale: user.language as SupportedLocale,
+              agentName: agentNameFor("meeting_prep", agents.names),
+            }),
+          )
         : fallbackPrep(facts);
 
       await deliver(
@@ -770,7 +773,9 @@ async function runDueCustomSchedules(now: Date): Promise<CustomReport> {
       await db
         .update(aiCustomSchedules)
         .set({
-          lastError: err instanceof Error ? err.message.slice(0, 500) : "unknown",
+          // A code the settings screen translates, never `err.message`:
+          // that is written for the log and carried provider bodies.
+          lastError: scheduleErrorCode(err),
           updatedAt: new Date(),
         })
         .where(eq(aiCustomSchedules.id, schedule.id));
@@ -899,12 +904,14 @@ export async function runDueSchedules(now = new Date()): Promise<RunReport> {
         return;
       }
 
-      const sent = await run({
-        userId: schedule.userId,
-        scheduleId: schedule.id,
-        channel: schedule.channel,
-        channelFailures: schedule.channelFailures,
-      });
+      const sent = await asScheduledRun(() =>
+        run({
+          userId: schedule.userId,
+          scheduleId: schedule.id,
+          channel: schedule.channel,
+          channelFailures: schedule.channelFailures,
+        }),
+      );
 
       report.ran += 1;
       report.notificationsSent += sent;
@@ -921,7 +928,9 @@ export async function runDueSchedules(now = new Date()): Promise<RunReport> {
       await db
         .update(aiSchedules)
         .set({
-          lastError: err instanceof Error ? err.message.slice(0, 500) : "unknown",
+          // A code the settings screen translates, never `err.message`:
+          // that is written for the log and carried provider bodies.
+          lastError: scheduleErrorCode(err),
           updatedAt: new Date(),
         })
         .where(eq(aiSchedules.id, schedule.id));

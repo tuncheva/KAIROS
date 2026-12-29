@@ -64,6 +64,7 @@ import {
 import { assertSeatAvailable } from "~/server/billing/seats";
 
 import {
+  invalidPlanError,
   computePlanHash,
   createDraftId,
   mintConfirmationToken,
@@ -273,10 +274,7 @@ export const a5OrgAdmin = {
     });
 
     if (!parseResult.success) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Invalid A5 plan JSON: ${parseResult.error}`,
-      });
+      throw invalidPlanError("A5", parseResult.error);
     }
 
     // Draft-time guardrails. These are a relevance filter, not the authorization

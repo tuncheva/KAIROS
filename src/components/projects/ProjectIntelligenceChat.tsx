@@ -367,6 +367,7 @@ function clampText(s: string, max = 20_000): string {
  */
 const AI_ERROR_KEYS: Record<string, string> = {
   AI_UNAVAILABLE: "aiUnavailable",
+  AI_QUOTA: "errors.quota",
   AI_NOT_CONFIGURED: "errors.notConfigured",
   AI_BAD_REQUEST: "errors.badRequest",
   AI_TRUNCATED: "errors.truncated",
@@ -376,6 +377,15 @@ const AI_ERROR_KEYS: Record<string, string> = {
   CONNECTION_CLOSED: "errors.connectionClosed",
   NETWORK: "errors.network",
 };
+
+/** The agent that produced a plan of each kind, for the message's avatar. */
+const AGENT_FOR_PLAN_KIND = {
+  tasks: "task_planner",
+  notes: "notes_vault",
+  events: "events_publisher",
+  org: "org_admin",
+  project_manager: "project_manager",
+} as const;
 
 function aiErrorKey(code: string | undefined): string {
   return (code ? AI_ERROR_KEYS[code] : undefined) ?? "errors.generic";
@@ -1070,6 +1080,18 @@ export function ProjectIntelligenceChat(props: {
   }, []);
 
 
+  /** "{agent} could not finish: {reason}", from a code, never raw text. */
+  const handoffFailureLine = useCallback(
+    (entry: AgentTurnPayload["handoffErrors"][number]): string => {
+      const failure = typeof entry === "string" ? { code: "AI_FAILED" } : entry;
+      const reason = t(aiErrorKey(failure.code));
+      return failure.agent
+        ? t("errors.handoffFailed", { agent: agentLabels.name(failure.agent), reason })
+        : t("errors.handoffFailedUnnamed", { reason });
+    },
+    [agentLabels, t],
+  );
+
   /** Render a sub-agent's plan into chat text, previews and action buttons. */
   const buildPlanMessage = useCallback(
     (payload: AgentTurnPayload): Omit<ChatMsg & { role: "agent" }, "role"> => {
@@ -1100,13 +1122,7 @@ export function ProjectIntelligenceChat(props: {
           // E-2: a turn can now fail more than one handoff, so this is a list.
           // Translated from codes: the raw messages were Zod dumps and
           // provider bodies.
-          ...(payload.handoffErrors ?? []).map((entry) => {
-            const failure = typeof entry === "string" ? { code: "AI_FAILED" } : entry;
-            const reason = t(aiErrorKey(failure.code));
-            return failure.agent
-              ? t("errors.handoffFailed", { agent: agentLabels.name(failure.agent), reason })
-              : t("errors.handoffFailedUnnamed", { reason });
-          }),
+          ...(payload.handoffErrors ?? []).map((entry) => handoffFailureLine(entry)),
         ]
           .filter(Boolean)
           .join("\n");
@@ -1531,7 +1547,7 @@ export function ProjectIntelligenceChat(props: {
         eventPreviews: eventPreviews.length > 0 ? eventPreviews : undefined,
       };
     },
-    [agentLabels, generateMsgId, t],
+    [agentLabels, generateMsgId, handoffFailureLine, t],
   );
 
   const { send: sendTurn, cancel: cancelTurn } = useAgentStream({
@@ -1600,15 +1616,45 @@ export function ProjectIntelligenceChat(props: {
 
       props.onConversationChange?.(payload.conversationId);
       props.onBusyChange?.(false);
-      setMessages((prev) =>
-        replaceThinking(prev, {
-          ...buildPlanMessage(payload),
-          agentId:
-            payload.a1.handoff?.targetAgent ??
-            payload.a1.handoffs?.[0]?.targetAgent,
+      // One message per plan. A turn can hand off to up to three agents, and
+      // only the first plan used to be rendered: the second and third had no
+      // card, and an auto-applied one changed the workspace with no receipt
+      // and no Undo. Each plan now gets its own message with its own Confirm
+      // or Undo; A1's answer heads the first, and a handoff that failed beside
+      // a plan that worked is said in a message of its own.
+      const plans = payload.plans?.length ? payload.plans : payload.plan ? [payload.plan] : [];
+      const planMessages = plans.map((plan, i) => ({
+        ...buildPlanMessage({
+          ...payload,
+          plan,
+          a1: i === 0 ? payload.a1 : { ...payload.a1, answer: undefined, clarify: undefined },
         }),
-      );
-      if (payload.plan?.kind === "tasks") void utils.task.invalidate();
+        agentId: AGENT_FOR_PLAN_KIND[plan.kind],
+      }));
+      const failures = plans.length > 0 ? (payload.handoffErrors ?? []) : [];
+      setMessages((prev) => {
+        if (planMessages.length === 0) {
+          return replaceThinking(prev, {
+            ...buildPlanMessage(payload),
+            agentId:
+              payload.a1.handoff?.targetAgent ??
+              payload.a1.handoffs?.[0]?.targetAgent,
+          });
+        }
+        const [first, ...rest] = planMessages;
+        const next = replaceThinking(prev, first!);
+        for (const m of rest) next.push({ role: "agent", ...m });
+        if (failures.length > 0) {
+          next.push({
+            role: "agent",
+            text: failures.map((entry) => handoffFailureLine(entry)).join("\n"),
+            createdAt: new Date(),
+            msgId: generateMsgId(),
+          });
+        }
+        return next;
+      });
+      if (plans.some((p) => p.kind === "tasks")) void utils.task.invalidate();
       // An auto-applied plan already changed the workspace; refresh what shows it.
       if (payload.plans?.some((p) => p.autoApplied)) {
         void utils.task.invalidate();

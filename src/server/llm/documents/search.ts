@@ -37,6 +37,7 @@ import {
   isEmbeddingConfigured,
   serializeEmbedding,
 } from "~/server/llm/core/embeddings";
+import { ensureEmbeddingFingerprint } from "~/server/llm/core/embeddingFingerprint";
 import { fuseRankings } from "~/server/llm/core/rankFusion";
 import { createLogger } from "~/server/logger";
 
@@ -208,6 +209,8 @@ export async function searchDocuments(
     content: documentChunks.content,
   };
 
+  // Vectors of another model would be compared as if they were this one's.
+  await ensureEmbeddingFingerprint(ctx.db);
   const queryEmbedding = await embedText(query, "query");
   const embeddingLiteral = queryEmbedding ? serializeEmbedding(queryEmbedding) : null;
   const tsQuery = keywordQuery(query);

@@ -21,6 +21,9 @@
 import { TRPCError } from "@trpc/server";
 
 import { createLogger } from "~/server/logger";
+import { aiErrorCode, type AiErrorCode } from "~/server/llm/core/errorCodes";
+import { mayAutoApplyInRun, withRunTaint } from "~/server/llm/core/runTaint";
+import { conversationExcerpt } from "~/server/llm/prompts/handoffContext";
 import { pageHandoffContext } from "~/server/llm/prompts/pageContext";
 import type {
   A1Output,
@@ -116,9 +119,20 @@ export type AgentTurnResult = {
    * the thing to read.
    */
   plan?: AgentPlan;
-  /** One entry per handoff that failed, so the UI can say which and why. */
+  /**
+   * One entry per handoff that failed, as text for the log and the
+   * evaluation. Never shown to a user: it carries upstream messages.
+   */
   handoffErrors: string[];
+  /** The same failures as the user may see them: which agent, and a code. */
+  handoffFailures: HandoffFailure[];
 };
+
+/** A failed handoff, safe to show: the agent and a code the client translates. */
+export interface HandoffFailure {
+  agent: TargetAgent;
+  code: AiErrorCode;
+}
 
 export interface AgentTurnInput extends Omit<AgentDraftInput, "agentId"> {
   /** Fires when a sub-agent starts, so a streaming caller can show progress. */
@@ -143,8 +157,12 @@ export interface AgentTurnInput extends Omit<AgentDraftInput, "agentId"> {
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof TRPCError) return err.message;
-  if (err instanceof Error) return err.message;
+  if (err instanceof TRPCError || err instanceof Error) {
+    // A plan that did not parse keeps its schema detail on `cause`; the
+    // evaluation and the log want it, a user never sees this text.
+    const cause = err.cause instanceof Error ? `: ${err.cause.message}` : "";
+    return `${err.message}${cause}`;
+  }
   return "The sub-agent failed to produce a plan.";
 }
 
@@ -170,14 +188,22 @@ async function runHandoff(
   fallbackMessage: string,
   opts?: DispatchOptions,
 ): Promise<AgentPlan> {
-  const mayAutoApply = opts?.autoApply !== false;
+  // ADR-0012: a run that read other users' public content or a fetched
+  // document applies nothing on its own; every plan waits for Confirm.
+  const mayAutoApply = opts?.autoApply !== false && mayAutoApplyInRun();
   const message = handoff.userIntent || fallbackMessage;
   // The page goes along with whatever A1 collected, so a sub-agent knows which
   // note "this" is even when A1's paraphrase did not repeat it — and on a
   // pinned turn, where A1 never ran, it is the only way the page arrives at all.
   // A1's own `currentPage`, should it ever write one, wins.
+  //
+  // The last turns go along too (`recentConversation`): what A1 did not
+  // repeat — a date given two turns ago, the answer to the specialist's own
+  // question — was otherwise lost on the way.
+  const recentConversation = conversationExcerpt(input.conversationHistory);
   const handoffContext = {
     ...pageHandoffContext(input.pageContext),
+    ...(recentConversation.length > 0 ? { recentConversation } : {}),
     ...handoff.context,
   };
 
@@ -307,7 +333,14 @@ async function runPinnedTurn(
     handoffs: [handoff],
   } as A1Output;
 
-  return { draftId: plan.draftId, a1, plans: [plan], plan, handoffErrors: [] };
+  return {
+    draftId: plan.draftId,
+    a1,
+    plans: [plan],
+    plan,
+    handoffErrors: [],
+    handoffFailures: [],
+  };
 }
 
 /**
@@ -318,9 +351,12 @@ async function runPinnedTurn(
  * one failing does not stop the others either — two plans and one apology is a
  * better turn than nothing.
  */
-export async function runAgentTurn(
-  input: AgentTurnInput,
-): Promise<AgentTurnResult> {
+export function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResult> {
+  // One run: what A1 reads decides what the specialists may apply on their own.
+  return withRunTaint(() => runTrackedTurn(input));
+}
+
+async function runTrackedTurn(input: AgentTurnInput): Promise<AgentTurnResult> {
   if (input.pinnedAgent) return runPinnedTurn(input, input.pinnedAgent);
 
   const { draftId, outputJson } = await a1Concierge.draft({
@@ -331,11 +367,14 @@ export async function runAgentTurn(
   const a1 = outputJson;
 
   if (a1.intent.type !== "handoff" || a1.handoffs.length === 0) {
-    return { draftId, a1, plans: [], handoffErrors: [] };
+    return { draftId, a1, plans: [], handoffErrors: [], handoffFailures: [] };
   }
 
-  const { plans, handoffErrors } = await dispatchHandoffs(input, a1.handoffs);
-  return { draftId, a1, plans, plan: plans[0], handoffErrors };
+  const { plans, handoffErrors, handoffFailures } = await dispatchHandoffs(
+    input,
+    a1.handoffs,
+  );
+  return { draftId, a1, plans, plan: plans[0], handoffErrors, handoffFailures };
 }
 
 /**
@@ -350,21 +389,27 @@ export async function dispatchHandoffs(
   input: AgentTurnInput,
   requested: HandoffPlan[],
   opts?: DispatchOptions,
-): Promise<{ plans: AgentPlan[]; handoffErrors: string[] }> {
+): Promise<{
+  plans: AgentPlan[];
+  handoffErrors: string[];
+  handoffFailures: HandoffFailure[];
+}> {
   const handoffs = requested.slice(0, MAX_SUB_AGENTS);
 
   // Concurrently, bounded by `MAX_SUB_AGENTS`.
   //
   // These used to run one after another, on the reasoning that parallel
   // sub-agents would multiply a turn's peak load. They do — by at most three,
-  // against a per-user daily budget that already meters every one of these calls
-  // — and the cost of not doing it was paid by the user, in full, on the turn
-  // they were waiting on: three model calls end to end for a request they wrote
-  // as one sentence.
+  // and every call is still charged: the turn's usage meter settles each
+  // sub-agent's calls against the daily limit, and the run budget bounds them
+  // (ADR-0010, ADR-0011). Running them in turn cost the user three model calls
+  // end to end for a request they wrote as one sentence.
   //
-  // The agents are independent by construction. A1 emits at most one handoff per
-  // agent, so no two here write the same kind of draft, and each produces a draft
-  // for review rather than applying anything.
+  // The agents are independent by construction: the schema merges two handoffs
+  // to one agent into one, so no two here write the same kind of draft, and
+  // none sees another's result — the prompt says so, and a dependent request
+  // waits for the next turn (ADR-0017). A small plan may be applied on its own
+  // (`autoApply.ts`); the rest are drafts for review.
   const settled = await Promise.allSettled(
     handoffs.map((handoff) => runHandoff(input, handoff, input.message, opts)),
   );
@@ -373,6 +418,7 @@ export async function dispatchHandoffs(
   // single-plan client renders, and that has to stay the plan A1 asked for first.
   const plans: AgentPlan[] = [];
   const handoffErrors: string[] = [];
+  const handoffFailures: HandoffFailure[] = [];
 
   settled.forEach((outcome, i) => {
     if (outcome.status === "fulfilled") {
@@ -384,7 +430,11 @@ export async function dispatchHandoffs(
       err: outcome.reason,
     });
     handoffErrors.push(errorText(outcome.reason));
+    handoffFailures.push({
+      agent: handoffs[i]!.targetAgent,
+      code: aiErrorCode(outcome.reason),
+    });
   });
 
-  return { plans, handoffErrors };
+  return { plans, handoffErrors, handoffFailures };
 }

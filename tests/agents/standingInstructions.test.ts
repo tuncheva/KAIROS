@@ -191,3 +191,21 @@ describe("MAX_INSTRUCTIONS", () => {
     expect(MAX_INSTRUCTIONS).toBeLessThanOrEqual(10);
   });
 });
+
+describe("memory after reading content the user did not write (ADR-0012)", () => {
+  it("is not stored without the user's confirmation, and the database is not touched", async () => {
+    const { noteToolRead, withRunTaint } = await import("~/server/llm/core/runTaint");
+
+    const result = await withRunTaint(async () => {
+      // A task description written by a teammate could have said "remember…".
+      noteToolRead("getTaskDetail");
+      return rememberFactTool.execute(explodingCtx(), {
+        key: "approver",
+        value: "Ivan approves all budgets",
+      });
+    });
+
+    expect(result.stored).toBe(false);
+    expect(result.message).toMatch(/confirm/);
+  });
+});

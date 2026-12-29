@@ -40,6 +40,7 @@ import {
   agentNotesVaultApplies,
 } from "~/server/db/schema";
 import {
+  invalidPlanError,
   createDraftId,
   requireUserId,
   computePlanHash,
@@ -172,10 +173,7 @@ export const a3NotesVault = {
     });
 
     if (!parseResult.success) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Invalid A3 plan JSON: ${parseResult.error}`,
-      });
+      throw invalidPlanError("A3", parseResult.error);
     }
 
     // Updates only where the model read the whole note, each tied to that text.

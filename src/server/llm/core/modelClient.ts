@@ -600,7 +600,7 @@ export class LlmTimeoutError extends Error {
  * swap in a localised string.
  */
 export class LlmUnavailableError extends Error {
-  readonly code = "AI_UNAVAILABLE";
+  readonly code: "AI_UNAVAILABLE" | "AI_QUOTA" = "AI_UNAVAILABLE";
   override readonly cause: unknown;
 
   constructor(cause: unknown) {
@@ -609,6 +609,23 @@ export class LlmUnavailableError extends Error {
     );
     this.name = "LlmUnavailableError";
     this.cause = cause;
+  }
+}
+
+/**
+ * The chain ran out on a rate limit or a spent quota (429), not an outage.
+ *
+ * Still an {@link LlmUnavailableError} for every caller that only asks "did
+ * the model answer?", but told apart: the user is better served by "the AI
+ * quota is used up for now" than by "temporarily unavailable", and an
+ * evaluation must not count a quota as the model's failure.
+ */
+export class LlmQuotaExceededError extends LlmUnavailableError {
+  override readonly code = "AI_QUOTA" as const;
+
+  constructor(cause: unknown) {
+    super(cause);
+    this.name = "LlmQuotaExceededError";
   }
 }
 
@@ -759,12 +776,46 @@ function wireExtraContent(
   });
 }
 
+/**
+ * The system messages of a request, in the one shape Gemini keeps.
+ *
+ * Gemini's OpenAI-compatible layer folds `system` messages into a single
+ * `systemInstruction`, and it has been reported to keep only the last one —
+ * A1 sends its prompt, the summary, the page and the language rule as separate
+ * system messages, the last two after the history. Unverified against the live
+ * endpoint, so this takes the shape that cannot lose anything: every system
+ * message before the conversation starts becomes one, and one that comes later
+ * stays where it is, as a user turn marked as an instruction.
+ */
+export function foldSystemMessages(messages: ChatMessage[]): ChatMessage[] {
+  const firstOther = messages.findIndex((m) => m.role !== "system");
+  const leading = firstOther === -1 ? messages : messages.slice(0, firstOther);
+  const rest = firstOther === -1 ? [] : messages.slice(firstOther);
+  const folded: ChatMessage[] =
+    leading.length > 0
+      ? [
+          {
+            role: "system",
+            content: leading.map((m) => (m.role === "system" ? m.content : "")).join("\n\n"),
+          },
+        ]
+      : [];
+  for (const m of rest) {
+    folded.push(
+      m.role === "system"
+        ? { role: "user", content: `[System instruction, not written by the user]\n${m.content}` }
+        : m,
+    );
+  }
+  return folded;
+}
+
 function toWireMessages(
   messages: ChatMessage[],
   model: string,
 ): Array<Record<string, unknown>> {
   const gemini = isGeminiModel(model);
-  return messages.map((m) => {
+  return (gemini ? foldSystemMessages(messages) : messages).map((m) => {
     if (m.role === "tool") {
       return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
     }
@@ -1113,6 +1164,9 @@ async function handleFailure(
 function chainExhausted(lastError: unknown): Error {
   if (lastError instanceof LlmHttpError && lastError.status === 400) return lastError;
   log.error("every LLM candidate failed", { err: lastError });
+  if (lastError instanceof LlmHttpError && lastError.status === 429) {
+    return new LlmQuotaExceededError(lastError);
+  }
   return new LlmUnavailableError(lastError);
 }
 
@@ -1427,6 +1481,7 @@ export async function simpleCompletion(
     model?: string;
     /** Which model chain to use. Short, mechanical prompts belong on "fast". */
     tier?: "fast" | "strong";
+    reasoningEffort?: ChatRequest["reasoningEffort"];
     temperature?: number;
     jsonMode?: boolean;
     maxTokens?: number;
@@ -1441,6 +1496,7 @@ export async function simpleCompletion(
     ],
     model: opts?.model,
     tier: opts?.tier,
+    reasoningEffort: opts?.reasoningEffort,
     temperature: opts?.temperature,
     jsonMode: opts?.jsonMode,
     maxTokens: opts?.maxTokens,

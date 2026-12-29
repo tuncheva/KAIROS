@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { scheduleErrorKey } from "~/lib/scheduleErrors";
+
 import { api } from "~/trpc/react";
 import { SettingsListSkeleton } from "./SettingsSkeleton";
 
@@ -124,7 +126,7 @@ export function CustomSchedulesPanel() {
                 </p>
                 {row.lastError ? (
                   <p className="mt-1 text-settings-meta text-error">
-                    {t("lastFailed", { error: row.lastError })}
+                    {t("lastFailed", { error: t(scheduleErrorKey(row.lastError)) })}
                   </p>
                 ) : null}
               </div>

@@ -90,10 +90,12 @@ import {
   EventsPublisherConfirmInputSchema,
   EventsPublisherApplyInputSchema,
 } from "~/server/llm/schemas/a4EventsPublisherSchemas";
+import { ClientHistorySchema } from "~/server/llm/schemas/clientHistory";
 import {
   checkRateLimit,
   checkSystemRateLimit,
   consumeRateLimit,
+  withSettledAiCalls,
 } from "~/server/security/rateLimit";
 
 /**
@@ -106,7 +108,9 @@ const rateLimitedProcedure = protectedProcedure.use(async ({ ctx, next }) => {
     ctx.session.user.id,
     (await entitlementsFor(ctx)).aiRequestsPerDay,
   );
-  return next();
+  // ADR-0010: the door pays for one call; every other model call the procedure
+  // makes (sub-agents, JSON repairs nobody charged) is settled after it.
+  return withSettledAiCalls(ctx.session.user.id, () => next());
 });
 
 /**
@@ -187,15 +191,7 @@ export const agentRouter = createTRPCRouter({
             projectId: z.union([z.string(), z.number()]).optional(),
           })
           .optional(),
-        conversationHistory: z
-          .array(
-            z.object({
-              role: z.enum(["user", "assistant"]),
-              content: z.string(),
-            }),
-          )
-          .max(16)
-          .optional(),
+        conversationHistory: ClientHistorySchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -221,24 +217,19 @@ export const agentRouter = createTRPCRouter({
       z.object({
         projectId: z.number().optional(),
         message: z.string().min(1).max(20_000),
-        conversationHistory: z
-          .array(
-            z.object({
-              role: z.enum(["user", "assistant"]),
-              content: z.string(),
-            }),
-          )
-          .max(16)
-          .optional(),
+        conversationHistory: ClientHistorySchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return runAgentTurn({
+      const { handoffErrors: _forTheLog, handoffFailures, ...result } = await runAgentTurn({
         ctx,
         message: input.message,
         scope: input.projectId ? { projectId: input.projectId } : undefined,
         conversationHistory: input.conversationHistory,
       });
+      // Like the chat route: which agent failed and a code, never the
+      // upstream text (a Zod dump, a provider body).
+      return { ...result, handoffErrors: handoffFailures };
     }),
 
   /**
