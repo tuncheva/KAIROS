@@ -1,4 +1,6 @@
 %% Фигура 17 – Релационен модел (основни таблици). Генериран от src/server/db/schemas; проверява се спрямо схемата.
+%% Състояние след миграция 0057 (последната от 50 SQL файла в src/server/db/migrations): 0056 записва имейлите с малки букви
+%% (само данни), 0057 добавя undone_at в agent_task_planner_applies и agent_notes_vault_applies.
 erDiagram
   user {
     varchar id PK
@@ -123,6 +125,7 @@ erDiagram
     integer org_id FK
     enum status
     varchar plan_hash
+    timestamp expires_at
   }
   agent_task_planner_applies {
     integer id PK
@@ -131,8 +134,27 @@ erDiagram
     integer project_id FK
     text before_json
     text result_json
+    timestamp undone_at
+    timestamp created_at
+  }
+  agent_notes_vault_drafts {
+    varchar id PK
+    varchar user_id FK
+    enum status
+    varchar plan_hash
+    timestamp expires_at
+  }
+  agent_notes_vault_applies {
+    integer id PK
+    varchar draft_id FK
+    varchar user_id FK
+    text before_json
+    text result_json
+    timestamp undone_at
+    timestamp created_at
   }
   agent_task_planner_drafts ||--o{ agent_task_planner_applies : "draft_id"
+  agent_notes_vault_drafts ||--o{ agent_notes_vault_applies : "draft_id"
   ai_conversations ||--o{ ai_messages : "conversation_id"
   documents ||--o{ document_chunks : "document_id"
   event ||--o{ event_rsvp : "event_id"
@@ -151,6 +173,8 @@ erDiagram
   tasks ||--o{ task_dependencies : "blocked_task_id"
   tasks ||--o{ task_dependencies : "blocking_task_id"
   tasks ||--o{ tasks : "parent_task_id"
+  user ||--o{ agent_notes_vault_applies : "user_id"
+  user ||--o{ agent_notes_vault_drafts : "user_id"
   user ||--o{ agent_task_planner_applies : "user_id"
   user ||--o{ agent_task_planner_drafts : "user_id"
   user ||--o{ ai_conversations : "user_id"

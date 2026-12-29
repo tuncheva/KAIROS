@@ -1,32 +1,37 @@
+---
+title: 59 таблици в 8 домейна
+---
 %% Фигура 5 – Домейни в релационния модел (проверка: всички таблици точно веднъж)
+%% 59 таблици в src/server/db/schemas, групирани в осем домейна, както казва текстът.
+%% Числото в скоби е броят таблици в домейна; сумата е 59. push_subscriptions е в Комуникация:
+%% отделен файл pushSubscriptions.ts до notifications (Web Push за известията), както в Таблица 3.3.
 flowchart LR
-  subgraph D1["Потребители и достъп"]
-    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow<br>push_subscriptions"]
+  subgraph D1["Потребители и достъп (7)"]
+    d1["user · account · session<br>verification_token · verification_code<br>two_factor_challenge · user_follow"]
   end
-  subgraph D2["Организации"]
+  subgraph D2["Организации (6)"]
     d2["organizations · organization_members<br>organization_roles · organization_invites<br>organization_join_codes · invite_suppressions"]
   end
-  subgraph D3["Проекти и задачи"]
+  subgraph D3["Проекти и задачи (6)"]
     d3["projects · project_collaborators<br>tasks · task_dependencies<br>task_comments · task_activity_log"]
   end
-  subgraph D4["Бележки"]
+  subgraph D4["Бележки (3)"]
     d4["notebooks · sticky_notes · note_shares"]
   end
-  subgraph D5["Събития"]
+  subgraph D5["Събития (6)"]
     d5["event · event_rsvp · event_like<br>event_comment · event_save · event_cohost"]
   end
-  subgraph D6["Комуникация"]
-    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications"]
+  subgraph D6["Комуникация (7)"]
+    d6["direct_conversations · conversation_participants<br>direct_messages · direct_message_attachments<br>direct_message_reactions · notifications<br>push_subscriptions"]
   end
-  subgraph D7["ИИ слой"]
-    d7["ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders"]
+  subgraph D7["ИИ слой (17)"]
+    direction TB
+    d7["Разговори, памет и графици (7)<br>ai_conversations · ai_messages · ai_user_memory<br>ai_findings · ai_schedules<br>ai_custom_schedules · ai_reminders"]
+    d9["Чернови и прилагания на пишещите агенти (10)<br>agent_task_planner_drafts · agent_task_planner_applies<br>agent_notes_vault_drafts · agent_notes_vault_applies<br>agent_events_publisher_drafts · agent_events_publisher_applies<br>agent_org_admin_drafts · agent_org_admin_applies<br>agent_project_manager_drafts · agent_project_manager_applies"]
+    d7 ~~~ d9
   end
-  subgraph D9["ИИ слой: чернови и прилагания на пишещите агенти"]
-    d9["agent_task_planner_drafts · agent_task_planner_applies<br>agent_notes_vault_drafts · agent_notes_vault_applies<br>agent_events_publisher_drafts · agent_events_publisher_applies<br>agent_org_admin_drafts · agent_org_admin_applies<br>agent_project_manager_drafts · agent_project_manager_applies"]
-  end
-  subgraph D8["Интеграции"]
+  subgraph D8["Интеграции (7)"]
     d8["documents · document_chunks<br>api_keys · webhooks · webhook_deliveries<br>calendar_connections · external_events"]
   end
   D1 ~~~ D2 ~~~ D3 ~~~ D4
   D5 ~~~ D6 ~~~ D7 ~~~ D8
-  D7 ~~~ D9

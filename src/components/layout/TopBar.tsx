@@ -23,6 +23,7 @@ import { WorkspaceMenu } from "~/components/orgs/WorkspaceMenu";
 export function TopBar({
   actions,
   scrim = false,
+  pinned = true,
 }: {
   /** Page-specific controls, placed before the notification bell. */
   actions?: ReactNode;
@@ -36,12 +37,27 @@ export function TopBar({
    * re-derive the bar's height to know where to pin itself.
    */
   scrim?: boolean;
+  /**
+   * Stick under the phone's fixed bar while the page scrolls. `false` for the
+   * full-height surfaces (notes, chat) whose wrapper already pads the content
+   * below that bar and scrolls nothing itself: the wrapper is `overflow-hidden`,
+   * so it is the bar's scroll container, and the sticky offset was added on top
+   * of the padding — the bar sat a second bar-height down, over the top of the
+   * content, with an empty band above it.
+   */
+  pinned?: boolean;
 }) {
   return (
     /* Pinned under the phone's fixed bar, whose height grows by the notch
        inset — a flat `top-16` slid this bar's top edge under it on every
        phone with a safe area. */
-    <header className="sticky top-[calc(var(--kairos-topbar-h)+var(--kairos-safe-top))] z-30 border-b border-tui-ink/8 bg-tui-pane lg:top-0">
+    <header
+      className={
+        pinned
+          ? "sticky top-[calc(var(--kairos-topbar-h)+var(--kairos-safe-top))] z-30 border-b border-tui-ink/8 bg-tui-pane lg:top-0"
+          : "relative z-30 flex-none border-b border-tui-ink/8 bg-tui-pane"
+      }
+    >
       <div className="flex h-[52px] items-center gap-2 pr-2.5 pl-2 sm:h-14 sm:gap-4 sm:pr-5 sm:pl-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <WorkspaceMenu />

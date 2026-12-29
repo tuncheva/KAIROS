@@ -1,12 +1,14 @@
 %% Фигура 8 и 18 – Жизнен цикъл на плана (статуси от src/server/db/schemas/enums.ts)
+%% Отмяна: src/server/llm/undo.ts (UNDO_WINDOW_MS = 10 мин., колона undone_at, миграция 0057).
+%% Автоматично прилагане: src/server/llm/agents/smallPlans.ts (AUTO_APPLY_MAX_CHANGES = 3).
 stateDiagram-v2
   direction TB
   [*] --> draft: агентът връща план, валидиран със Zod
   draft --> confirmed: потребителят потвърждава
+  draft --> confirmed: автоматично, ако е включено – до 3 промени без изтриване (задачи) или до 3 нови бележки
   confirmed --> expired: токенът за потвърждение изтича след 10 минути, прилагането се отказва
   confirmed --> applied: прилагане с авторизация, за задачи и бележки се записва образ преди промяната
-  draft --> confirmed: автоматично, само малък план за задачи или бележки, ако е включено
-  applied --> undone: Undo до 10 минути, задачи и бележки, без изтривания
+  applied --> undone: Undo до 10 минути, задачи и бележки, без изтривания, само веднъж (undone_at)
   expired --> [*]
   applied --> [*]
   undone --> [*]
@@ -14,4 +16,4 @@ stateDiagram-v2
   state "Потвърдена (confirmed)" as confirmed
   state "Изтекъл токен (expired, не се записва)" as expired
   state "Приложена (applied)" as applied
-  state "Отменена (Undo, не е статус в базата)" as undone
+  state "Отменена (undone_at е попълнено в реда на прилагането)" as undone
