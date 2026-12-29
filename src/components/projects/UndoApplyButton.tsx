@@ -4,9 +4,39 @@ import { useEffect, useState } from "react";
 import { Undo2 } from "~/components/ui/icons";
 import { useTranslations } from "next-intl";
 
+import { agentActionErrorKey } from "~/lib/agentActionErrors";
 import { api } from "~/trpc/react";
 
 type Translator = (key: string, values?: Record<string, unknown>) => string;
+
+interface NotReversedItem {
+  reason: "changedSince" | "truncated" | "noHistory" | "locked" | "deleted";
+  noun: "tasks" | "notes";
+  count: number;
+}
+
+/**
+ * The `undo` key for one thing that could not be put back.
+ *
+ * Listed rather than built from the reason, so every key is one the
+ * translation tests can see. A pair the server never sends (a locked task)
+ * has no line and is dropped rather than shown as a key.
+ */
+const NOT_REVERSED_KEYS: Record<string, string> = {
+  "tasks.changedSince": "notReversed.tasks.changedSince",
+  "tasks.truncated": "notReversed.tasks.truncated",
+  "tasks.noHistory": "notReversed.tasks.noHistory",
+  "tasks.deleted": "notReversed.tasks.deleted",
+  "notes.changedSince": "notReversed.notes.changedSince",
+  "notes.truncated": "notReversed.notes.truncated",
+  "notes.noHistory": "notReversed.notes.noHistory",
+  "notes.locked": "notReversed.notes.locked",
+  "notes.deleted": "notReversed.notes.deleted",
+};
+
+export function notReversedKey(item: NotReversedItem): string | null {
+  return NOT_REVERSED_KEYS[`${item.noun}.${item.reason}`] ?? null;
+}
 
 interface Props {
   draftId: string;
@@ -27,7 +57,7 @@ interface Props {
  * deleted and edits are restored from the before-image; deletes cannot be
  * reversed, because the row is gone and re-inserting it under a new id would
  * orphan every comment, activity entry and finding that pointed at the old one.
- * `notReversed` carries a sentence per case, written for exactly this panel.
+ * `notReversedItems` carries one entry per case, worded for exactly this panel.
  * Collapsing that into "Undone" would tell someone their data is back when part
  * of it is not, which is the worst thing this component could do.
  *
@@ -38,6 +68,7 @@ interface Props {
 export function UndoApplyButton({ draftId, kind, onUndone }: Props) {
   const useT = useTranslations as unknown as (ns: string) => Translator;
   const t = useT("undo");
+  const tAct = useT("agentActionErrors");
 
   const [result, setResult] = useState<{
     undone: {
@@ -46,7 +77,7 @@ export function UndoApplyButton({ draftId, kind, onUndone }: Props) {
       tasksRestored: number;
       notesRestored: number;
     };
-    notReversed: string[];
+    notReversedItems: NotReversedItem[];
   } | null>(null);
 
   const availability = api.agent.undoAvailability.useQuery(
@@ -84,15 +115,24 @@ export function UndoApplyButton({ draftId, kind, onUndone }: Props) {
   if (expired || !availability.data?.available) return null;
 
   return (
-    <button
-      type="button"
-      onClick={() => undo.mutate({ draftId, kind })}
-      disabled={undo.isPending}
-      className="flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium text-fg-secondary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
-    >
-      <Undo2 className="h-3.5 w-3.5" />
-      {undo.isPending ? t("undoing") : t("undo")}
-    </button>
+    <div>
+      <button
+        type="button"
+        onClick={() => undo.mutate({ draftId, kind })}
+        disabled={undo.isPending}
+        className="flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium text-fg-secondary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
+      >
+        <Undo2 className="h-3.5 w-3.5" />
+        {undo.isPending ? t("undoing") : t("undo")}
+      </button>
+      {/* A refusal used to vanish: the button just stopped spinning. It is
+          said now, from its code, in the user's language. */}
+      {undo.error ? (
+        <p role="alert" className="mt-1 text-[11px] leading-snug text-error">
+          {tAct(agentActionErrorKey(undo.error))}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -114,14 +154,18 @@ function UndoOutcome({
       tasksRestored: number;
       notesRestored: number;
     };
-    notReversed: string[];
+    notReversedItems: NotReversedItem[];
   };
   t: Translator;
 }) {
-  const { undone, notReversed } = result;
+  const { undone } = result;
+  const notReversed = result.notReversedItems.flatMap((item) => {
+    const key = notReversedKey(item);
+    return key ? [t(key, { count: item.count })] : [];
+  });
   const removed = undone.tasksDeleted + undone.notesDeleted;
   const restored = undone.tasksRestored + undone.notesRestored;
-  const partial = notReversed.length > 0;
+  const partial = result.notReversedItems.length > 0;
 
   const parts = [
     restored > 0 ? t("restored", { count: restored }) : null,
@@ -147,10 +191,10 @@ function UndoOutcome({
       ) : null}
 
       {/*
-        Rendered verbatim. These strings come from `describeIrreversible` in
-        `undo.ts`, which is where the reasoning about what cannot be put back
-        lives — paraphrasing them here would put that explanation in two places
-        and let them drift.
+        Worded here from `notReversedItems`. The reasoning about what cannot be
+        put back stays in `describeIrreversible` in `undo.ts`; the server's
+        English sentences (`notReversed`) were shown verbatim in a Bulgarian
+        interface.
       */}
       {notReversed.map((line) => (
         <p

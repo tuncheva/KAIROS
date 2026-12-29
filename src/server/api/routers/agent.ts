@@ -70,6 +70,7 @@ import {
 } from "~/server/db/schema";
 import { assertProjectAccess } from "~/server/api/authz";
 import { TRPCError } from "@trpc/server";
+import { appError } from "~/server/api/appError";
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   GenerateTaskDraftsInputSchema,
@@ -1171,10 +1172,7 @@ export const agentRouter = createTRPCRouter({
       // gated it either. Checked here because this is the one that matters:
       // the query above is a hint, and this is the guarantee.
       if (!(await entitlementsFor(ctx)).undoApply) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Undoing an applied change is a Pro feature.",
-        });
+        throw appError("FORBIDDEN", "UNDO_NOT_IN_PLAN", "Undoing an applied change is a Pro feature.");
       }
 
       return input.kind === "tasks"

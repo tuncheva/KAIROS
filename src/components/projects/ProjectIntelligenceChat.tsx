@@ -23,6 +23,7 @@ import { useDateFormat } from "~/hooks/useDateFormat";
 import { humanizeToolName, type TrailEvent } from "~/components/chat/trail";
 
 import { PendingDot } from "~/components/ui/PendingDot";
+import { agentActionErrorKey } from "~/lib/agentActionErrors";
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
 /* ------------------------------------------------------------------ */
@@ -929,6 +930,13 @@ export function ProjectIntelligenceChat(props: {
   // keeping it out of the `chat` namespace stops the widget's message catalogue
   // from growing keys it never renders.
   const tc = useTranslations("aiConsole");
+  // A refused Confirm, Apply or delete reads from its code, never from the
+  // server's English `err.message` (see `~/lib/agentActionErrors`).
+  const tAct = useTranslations("agentActionErrors");
+  const actionError = useCallback(
+    (err: unknown) => tAct(agentActionErrorKey(err)),
+    [tAct],
+  );
   const agentLabels = useAgentLabel();
   const utils = api.useUtils();
 
@@ -1859,7 +1867,7 @@ export function ProjectIntelligenceChat(props: {
       try {
         await deleteConversationMutation.mutateAsync({ conversationId: doomed });
       } catch (err) {
-        setNewChatError(err instanceof Error ? err.message : String(err));
+        setNewChatError(actionError(err));
         return;
       }
     }
@@ -1885,7 +1893,7 @@ export function ProjectIntelligenceChat(props: {
       void utils.agent.conversations.invalidate();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cancelTurn, deleteConversationMutation, resetTrail, utils]);
+  }, [actionError, cancelTurn, deleteConversationMutation, resetTrail, utils]);
 
   /*
    * The host's clear button, wired to the same teardown as the header's.
@@ -2767,12 +2775,12 @@ export function ProjectIntelligenceChat(props: {
                                     // Invalidate notes cache
                                     void utils.note.invalidate();
                                   } catch (err) {
-                                    const msg = err instanceof Error ? err.message : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes("status=confirmed") ? t("alreadyApplied") : t("somethingWentWrong", { error: msg }),
+                                        text: t("applyFailed", { error: msg }),
                                         createdAt: new Date(),
                                       },
                                     ]);
@@ -2849,12 +2857,12 @@ export function ProjectIntelligenceChat(props: {
                                     // Invalidate events cache
                                     void utils.event.invalidate();
                                   } catch (err) {
-                                    const msg = err instanceof Error ? err.message : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes("status=confirmed") ? t("alreadyApplied") : t("somethingWentWrong", { error: msg }),
+                                        text: t("applyFailed", { error: msg }),
                                         createdAt: new Date(),
                                       },
                                     ]);
@@ -2927,22 +2935,13 @@ export function ProjectIntelligenceChat(props: {
                                       },
                                     ]);
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : typeof err === "string"
-                                          ? err
-                                          : "Confirm failed";
+                                    const msg = actionError(err);
 
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes(
-                                          "status=confirmed",
-                                        )
-                                          ? t("alreadyConfirmed")
-                                          : t("confirmFailed", {
+                                        text: t("confirmFailed", {
                                               error: msg,
                                             }),
                                         createdAt: new Date(),
@@ -2994,10 +2993,7 @@ export function ProjectIntelligenceChat(props: {
                                     // Instant update: invalidate notes cache
                                     void utils.note.invalidate();
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
@@ -3069,19 +3065,12 @@ export function ProjectIntelligenceChat(props: {
                                       },
                                     ]);
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Confirm failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes(
-                                          "status=confirmed",
-                                        )
-                                          ? t("alreadyConfirmed")
-                                          : t("confirmFailed", {
+                                        text: t("confirmFailed", {
                                               error: msg,
                                             }),
                                         createdAt: new Date(),
@@ -3133,10 +3122,7 @@ export function ProjectIntelligenceChat(props: {
                                     // Instant update: invalidate events cache
                                     void utils.event.invalidate();
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
@@ -3216,15 +3202,12 @@ export function ProjectIntelligenceChat(props: {
                                       },
                                     ]);
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error ? err.message : "Confirm failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes("status=confirmed")
-                                          ? t("alreadyConfirmed")
-                                          : t("confirmFailed", { error: msg }),
+                                        text: t("confirmFailed", { error: msg }),
                                         createdAt: new Date(),
                                       },
                                     ]);
@@ -3297,8 +3280,7 @@ export function ProjectIntelligenceChat(props: {
                                     ]);
                                     void utils.organization.invalidate();
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error ? err.message : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
@@ -3374,15 +3356,12 @@ export function ProjectIntelligenceChat(props: {
                                       },
                                     ]);
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error ? err.message : "Confirm failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes("status=confirmed")
-                                          ? t("alreadyConfirmed")
-                                          : t("confirmFailed", { error: msg }),
+                                        text: t("confirmFailed", { error: msg }),
                                         createdAt: new Date(),
                                       },
                                     ]);
@@ -3452,8 +3431,7 @@ export function ProjectIntelligenceChat(props: {
                                     ]);
                                     void utils.project.invalidate();
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error ? err.message : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
@@ -3543,19 +3521,12 @@ export function ProjectIntelligenceChat(props: {
                                       },
                                     ]);
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Confirm failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {
                                         role: "agent",
-                                        text: msg.includes(
-                                          "status=confirmed",
-                                        )
-                                          ? t("alreadyConfirmed")
-                                          : t("confirmFailed", {
+                                        text: t("confirmFailed", {
                                               error: msg,
                                             }),
                                         createdAt: new Date(),
@@ -3631,10 +3602,7 @@ export function ProjectIntelligenceChat(props: {
                                     void utils.task.invalidate();
                                     void utils.project.invalidate();
                                   } catch (err) {
-                                    const msg =
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Apply failed";
+                                    const msg = actionError(err);
                                     setMessages((prev) => [
                                       ...prev,
                                       {

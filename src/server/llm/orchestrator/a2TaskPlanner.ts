@@ -7,6 +7,7 @@
  * a permission the caller lacks.
  */
 
+import { appError } from "~/server/api/appError";
 import { TRPCError } from "@trpc/server";
 import crypto from "node:crypto";
 
@@ -61,6 +62,7 @@ import {
   readConfirmationToken,
   tokenStillUsable,
   withDraftClaim,
+  draftStatusError,
 } from "./shared";
 import {
   notifyTaskAssignmentChanged,
@@ -562,7 +564,7 @@ export const a2TaskPlanner = {
       .limit(1);
 
     if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+      throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status === "confirmed") {
       // A confirmed draft that was never applied (a second click, or an
@@ -600,10 +602,7 @@ export const a2TaskPlanner = {
       };
     }
     if (draft.status !== "draft") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not confirmable (status=${draft.status})`,
-      });
+      throw draftStatusError("confirm", draft.status);
     }
 
     const plan = TaskPlanDraftSchema.parse(
@@ -654,16 +653,10 @@ export const a2TaskPlanner = {
 
     const payload = readConfirmationToken(input.confirmationToken);
     if (payload.userId !== userId || payload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Confirmation token does not match user/draft",
-      });
+      throw appError("FORBIDDEN", "CONFIRMATION_INVALID", "Confirmation token does not match user/draft");
     }
     if (Date.now() > payload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_EXPIRED", "Confirmation token expired");
     }
 
     const [draft] = await input.ctx.db
@@ -682,25 +675,16 @@ export const a2TaskPlanner = {
       .limit(1);
 
     if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+      throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
+      throw draftStatusError("apply", draft.status);
     }
     if (draft.planHash !== payload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan hash mismatch",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan hash mismatch");
     }
     if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Confirmation token mismatch");
     }
 
     // The checks above read the draft; this takes it, in one statement, so a
@@ -732,11 +716,7 @@ export const a2TaskPlanner = {
     // tampered with or the model rewrote the scope, and either way we refuse.
     const targetProjectId = draft.projectId;
     if (!isCrossProject && plan.scope.projectId !== targetProjectId) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message:
-          "Plan scope does not match the project this draft was created for",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan scope does not match the project this draft was created for");
     }
 
     const createdTaskIds: number[] = [];
@@ -1045,10 +1025,7 @@ export const a2TaskPlanner = {
       const singleProjectId: number = targetProjectId;
 
     if (!inProjectScope(taskScope, singleProjectId)) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "This project is outside the projects this agent may change.",
-      });
+      throw appError("FORBIDDEN", "OUT_OF_SCOPE", "This project is outside the projects this agent may change.");
     }
 
     // Re-check access at apply time: membership or collaborator permission may
