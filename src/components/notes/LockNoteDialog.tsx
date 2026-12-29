@@ -18,6 +18,8 @@
 
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { isNotePasswordRefusal, NOTE_PASSWORD_MIN_LENGTH } from "~/lib/notePassword";
 import { KeyRound } from "~/components/ui/icons";
 
 import { api } from "~/trpc/react";
@@ -69,13 +71,21 @@ export function LockNoteDialog({
 
   const passwordRef = useRef<HTMLInputElement | null>(null);
 
+  /* The server answers in English; what the user reads is decided here. */
+  const refusal = (mutationError: unknown) =>
+    setError(
+      isNotePasswordRefusal(mutationError)
+        ? t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH })
+        : t("password.failed"),
+    );
+
   const setResetPin = api.settings.updateResetPin.useMutation({
     onSuccess: () => {
       void settings.refetch();
       /* Only now is there a way back, so only now is it safe to encrypt. */
       setNotePassword.mutate({ noteId, password });
     },
-    onError: (mutationError) => setError(mutationError.message),
+    onError: refusal,
   });
 
   const setNotePassword = api.note.setPassword.useMutation({
@@ -83,7 +93,7 @@ export function LockNoteDialog({
       toast.success(t("password.locked"));
       onSuccess(variables.password);
     },
-    onError: (mutationError) => setError(mutationError.message),
+    onError: refusal,
   });
 
   const isPending = setNotePassword.isPending || setResetPin.isPending;
@@ -95,6 +105,10 @@ export function LockNoteDialog({
     }
     if (password !== confirmPassword) {
       setError(t("password.passwordsMismatch"));
+      return;
+    }
+    if (password.length < NOTE_PASSWORD_MIN_LENGTH) {
+      setError(t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH }));
       return;
     }
     if (!hasResetPin) {
@@ -154,7 +168,6 @@ export function LockNoteDialog({
       <DialogPasswordField
         id="notes-lock-password"
         label={t("password.newPassword")}
-        hint={t("password.digitsOnly")}
         value={password}
         onChange={(next) => {
           setPassword(next);
@@ -166,6 +179,7 @@ export function LockNoteDialog({
       <DialogPasswordField
         id="notes-lock-confirm"
         label={t("password.confirmPassword")}
+        hint={false}
         value={confirmPassword}
         onChange={setConfirmPassword}
         numeric

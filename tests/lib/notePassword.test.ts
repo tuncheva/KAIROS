@@ -28,3 +28,23 @@ describe("note passwords", () => {
     expect(toNotePassword("007")).toBe("007");
   });
 });
+
+describe("a refused new note password", () => {
+  it("is recognised from the Zod error the router sends", async () => {
+    const { NOTE_PASSWORD_MESSAGE, isNotePasswordRefusal } = await import("~/lib/notePassword");
+    const zodRefusal = Object.assign(new Error("[...]"), {
+      data: {
+        code: "BAD_REQUEST",
+        zodError: { formErrors: [], fieldErrors: { newPassword: [NOTE_PASSWORD_MESSAGE] } },
+      },
+    });
+    expect(isNotePasswordRefusal(zodRefusal)).toBe(true);
+    expect(isNotePasswordRefusal(new Error(`[{"message":"${NOTE_PASSWORD_MESSAGE}"}]`))).toBe(true);
+    expect(
+      isNotePasswordRefusal(
+        Object.assign(new Error("Incorrect reset PIN"), { data: { code: "UNAUTHORIZED", zodError: null } }),
+      ),
+    ).toBe(false);
+    expect(isNotePasswordRefusal(null)).toBe(false);
+  });
+});

@@ -28,7 +28,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { api } from "~/trpc/react";
-import { toNotePassword } from "~/lib/notePassword";
+import {
+  isNotePasswordRefusal,
+  NOTE_PASSWORD_MIN_LENGTH,
+  toNotePassword,
+} from "~/lib/notePassword";
 import { Lock, Eye, EyeOff, CheckCircle, AlertCircle, KeyRound } from "~/components/ui/icons";
 import Link from "next/link";
 
@@ -60,7 +64,22 @@ export function RecoverClient({ noteId }: { noteId: string }) {
 
   const resetPassword = api.note.resetPasswordWithPin.useMutation({
     onSuccess: () => setSuccess(true),
-    onError: (mutationError) => setError(mutationError.message),
+    /* The server answers in English ("Incorrect reset PIN"); the page says it
+       in the user's language, by what went wrong rather than by its words. */
+    onError: (mutationError) => {
+      const code = mutationError.data?.code;
+      if (isNotePasswordRefusal(mutationError)) {
+        setError(t("passwordTooShort", { min: NOTE_PASSWORD_MIN_LENGTH }));
+      } else if (code === "UNAUTHORIZED") {
+        setError(t("incorrectPin"));
+      } else if (code === "TOO_MANY_REQUESTS") {
+        setError(t("pinLocked"));
+      } else if (code === "BAD_REQUEST" && mutationError.message === "No reset PIN configured") {
+        setError(t("noPin"));
+      } else {
+        setError(t("failed"));
+      }
+    },
   });
 
   /* The redirect and the countdown are the same clock, so what the page says is
@@ -87,6 +106,11 @@ export function RecoverClient({ noteId }: { noteId: string }) {
 
     if (!newPassword || newPassword.length < 1) {
       setError(t("passwordEmpty"));
+      return;
+    }
+
+    if (newPassword.length < NOTE_PASSWORD_MIN_LENGTH) {
+      setError(t("passwordTooShort", { min: NOTE_PASSWORD_MIN_LENGTH }));
       return;
     }
 
@@ -173,6 +197,7 @@ export function RecoverClient({ noteId }: { noteId: string }) {
                   onChange={(e) => setNewPassword(toNotePassword(e.target.value))}
                   placeholder={t("newPasswordPlaceholder")}
                   autoComplete="new-password"
+                  aria-describedby="new-password-hint"
                   className={FIELD_INPUT}
                   disabled={resetPassword.isPending}
                 />
@@ -185,6 +210,12 @@ export function RecoverClient({ noteId }: { noteId: string }) {
                   {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
               </div>
+              <p
+                id="new-password-hint"
+                className="mt-1.5 text-[11.5px] leading-relaxed text-fg-tertiary"
+              >
+                {t("passwordHint", { min: NOTE_PASSWORD_MIN_LENGTH })}
+              </p>
             </div>
 
             <div className="mb-3.5">

@@ -23,6 +23,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "~/trpc/react";
 import { useToast } from "~/components/providers/ToastProvider";
 import { useDateFormat } from "~/hooks/useDateFormat";
+import { isNotePasswordRefusal, NOTE_PASSWORD_MIN_LENGTH } from "~/lib/notePassword";
 
 import { NotesConfirmDialog } from "./notesDialog";
 import { LockNoteDialog } from "./LockNoteDialog";
@@ -442,7 +443,13 @@ export function NotesWorkspace() {
            the background — landing on it instead would undo that click. */
         if (isDraft) window.history.replaceState(null, "", `/notes/${created.publicId ?? created.id}`);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("messages.saveFailed"));
+        toast.error(
+          isNotePasswordRefusal(error)
+            ? t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH })
+            : error instanceof Error
+              ? error.message
+              : t("messages.saveFailed"),
+        );
         throw error;
       } finally {
         creatingRef.current = false;

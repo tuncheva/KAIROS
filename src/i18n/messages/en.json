@@ -308,6 +308,9 @@
       "permanent": "Permanent"
     },
     "password": {
+      "minDigits": "Numbers only, at least {min}.",
+      "tooShort": "The password must be at least {min} digits.",
+      "failed": "The password wasn't saved. Please try again.",
       "enterPassword": "Enter password",
       "resetPassword": "Reset password",
       "resetting": "Resetting...",
@@ -410,6 +413,12 @@
       "noSelectionDesc": "Pick a note from the list, or start a new one."
     },
     "recover": {
+      "passwordHint": "Numbers only, at least {min}.",
+      "passwordTooShort": "The password must be at least {min} digits.",
+      "incorrectPin": "Incorrect reset PIN.",
+      "pinLocked": "Too many wrong PINs. Try again in a few minutes.",
+      "noPin": "You haven't set a reset PIN. Set one in Security settings.",
+      "failed": "The password wasn't reset. Please try again.",
       "title": "Reset note password",
       "subtitle": "Create a new password for your encrypted note.",
       "invalidTitle": "Invalid reset link",

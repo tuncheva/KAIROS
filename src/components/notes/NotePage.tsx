@@ -28,7 +28,7 @@ import { SkeletonSlow } from "~/components/ui/SkeletonSlow";
 import { AlertCircle, ArrowLeft, BookOpen, CalendarDays, Check, CloudOff, FileText, FolderOpen, Lock, LockOpen, MoreHorizontal, Plus, Share2, Trash2, X } from "~/components/ui/icons";
 
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "./Menu";
-import { toNotePassword } from "~/lib/notePassword";
+import { NOTE_PASSWORD_MIN_LENGTH, toNotePassword } from "~/lib/notePassword";
 import { LockGate } from "./LockGate";
 import { noteAutosaveKey, useAutosave, type SaveStatus } from "./useAutosave";
 import {
@@ -194,13 +194,21 @@ export function NotePage({
     [isDraft, note?.id, note?.title, body],
   );
 
+  /* A draft password the server would refuse (fewer than four digits) holds
+     the create back rather than sending it: the refusal used to arrive as an
+     English toast, and the note was not created either way. */
+  const draftPasswordTooShort =
+    isDraft && draftPassword.length > 0 && draftPassword.length < NOTE_PASSWORD_MIN_LENGTH;
+
   const autosave = useAutosave({
     value: snapshot,
     baseline,
     keyId: noteAutosaveKey(isDraft, note?.id, unlockedContent !== undefined),
     /* A draft only becomes a note once it has a body — `note.create` requires
        one, and an empty page you clicked away from is not a note. */
-    enabled: isDraft ? content.trim().length > 0 : !readOnly && note !== null,
+    enabled: isDraft
+      ? content.trim().length > 0 && !draftPasswordTooShort
+      : !readOnly && note !== null,
     onSave: async (value) => {
       if (value.noteId === null) {
         await onCreate({
@@ -579,6 +587,8 @@ export function NotePage({
                 onChange={(event) => setDraftPassword(toNotePassword(event.target.value))}
                 placeholder={t("create.passwordPlaceholder")}
                 autoComplete="new-password"
+                aria-describedby="note-password-hint"
+                aria-invalid={draftPasswordTooShort ? "true" : undefined}
                 className={STRIP_INPUT}
               />
               <button
@@ -593,6 +603,16 @@ export function NotePage({
                 <X size={13} />
               </button>
             </div>
+          )}
+          {isDraft && showPasswordField && (
+            <p
+              id="note-password-hint"
+              className={`-mt-2 mb-4 px-1 text-[11.5px] ${draftPasswordTooShort ? "text-error" : "text-fg-tertiary"}`}
+            >
+              {draftPasswordTooShort
+                ? t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH })
+                : t("password.minDigits", { min: NOTE_PASSWORD_MIN_LENGTH })}
+            </p>
           )}
 
           {/* A hairline between the metadata and the prose, so the writing area
