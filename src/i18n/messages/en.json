@@ -308,6 +308,9 @@
       "permanent": "Permanent"
     },
     "password": {
+      "minDigits": "Numbers only, at least {min}.",
+      "tooShort": "The password must be at least {min} digits.",
+      "failed": "The password wasn't saved. Please try again.",
       "enterPassword": "Enter password",
       "resetPassword": "Reset password",
       "resetting": "Resetting...",
@@ -410,6 +413,12 @@
       "noSelectionDesc": "Pick a note from the list, or start a new one."
     },
     "recover": {
+      "passwordHint": "Numbers only, at least {min}.",
+      "passwordTooShort": "The password must be at least {min} digits.",
+      "incorrectPin": "Incorrect reset PIN.",
+      "pinLocked": "Too many wrong PINs. Try again in a few minutes.",
+      "noPin": "You haven't set a reset PIN. Set one in Security settings.",
+      "failed": "The password wasn't reset. Please try again.",
       "title": "Reset note password",
       "subtitle": "Create a new password for your encrypted note.",
       "invalidTitle": "Invalid reset link",
@@ -3339,7 +3348,42 @@
     "undone": "Undone",
     "partlyUndone": "Partly undone",
     "restored": "{count} restored",
-    "removed": "{count} removed"
+    "removed": "{count} removed",
+    "notReversed": {
+      "tasks": {
+        "changedSince": "{count, plural, one {# task was changed after the plan was applied, so it was left as it is.} other {# tasks were changed after the plan was applied, so they were left as they are.}}",
+        "truncated": "This plan changed too many tasks to record their previous contents, so the edits can't be rolled back.",
+        "noHistory": "{count, plural, one {# task was edited before change history was kept, so it can't be restored.} other {# tasks were edited before change history was kept, so they can't be restored.}}",
+        "deleted": "{count, plural, one {# task was deleted. Its contents are kept, but re-creating it would break anything that referred to it.} other {# tasks were deleted. Their contents are kept, but re-creating them would break anything that referred to them.}}"
+      },
+      "notes": {
+        "changedSince": "{count, plural, one {# note was changed after the plan was applied, so it was left as it is.} other {# notes were changed after the plan was applied, so they were left as they are.}}",
+        "truncated": "This plan changed too many notes to record their previous contents, so the edits can't be rolled back.",
+        "noHistory": "{count, plural, one {# note was edited before change history was kept, so it can't be restored.} other {# notes were edited before change history was kept, so they can't be restored.}}",
+        "locked": "{count, plural, one {# note was locked with a password after the change, so it was left as it is. Unlock it in Notes to edit it.} other {# notes were locked with a password after the change, so they were left as they are. Unlock them in Notes to edit them.}}",
+        "deleted": "{count, plural, one {# note was deleted. Its contents are kept, but re-creating it would break anything that referred to it.} other {# notes were deleted. Their contents are kept, but re-creating them would break anything that referred to them.}}"
+      }
+    }
+  },
+  "agentActionErrors": {
+    "DRAFT_NOT_FOUND": "This plan no longer exists. Ask the agent for a new one.",
+    "DRAFT_ALREADY_APPLIED": "This plan has already been applied.",
+    "DRAFT_NOT_CONFIRMABLE": "This plan can no longer be confirmed.",
+    "DRAFT_NOT_CONFIRMED": "Confirm the plan first, then apply it.",
+    "CONFIRMATION_EXPIRED": "This plan has expired. Ask the agent to propose it again.",
+    "CONFIRMATION_INVALID": "That confirmation doesn't match this plan. Confirm it again.",
+    "PLAN_CHANGED": "The plan changed after it was confirmed. Confirm it again.",
+    "PLAN_EMPTY": "There is nothing to apply in this plan.",
+    "OUT_OF_SCOPE": "The agent may no longer change this project.",
+    "UNDO_NOTHING_APPLIED": "Nothing was applied for this plan, so there is nothing to undo.",
+    "UNDO_ALREADY_DONE": "This change has already been undone.",
+    "UNDO_WINDOW_PASSED": "The undo window has passed. Edit or delete the changes directly.",
+    "UNDO_FORBIDDEN": "You can no longer change a project this plan touched, so nothing was undone.",
+    "UNDO_NOT_IN_PLAN": "Undoing an applied change is part of the Pro plan.",
+    "FORBIDDEN": "You don't have permission to do that.",
+    "UNAUTHORIZED": "Your session has expired. Sign in again.",
+    "TOO_MANY_REQUESTS": "Too many attempts. Wait a moment and try again.",
+    "GENERIC": "That didn't work. Please try again."
   },
   "profile": {
     "title": "Profile",

@@ -17,6 +17,7 @@ import { ZodError } from "zod";
 import { verifyApiKey } from "~/server/api/apiKeys";
 import { enforceApiKeyLimits } from "~/server/api/apiKeyGuard";
 import { entitlementsForUser } from "~/server/billing/entitlements";
+import { appCodeOf } from "~/server/api/appError";
 import { clientErrorMessage } from "~/server/api/errorMasking";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
@@ -114,6 +115,8 @@ const t = initTRPC.context<typeof createTRPCContext>().create({
         ...shape.data,
         zodError:
           error.cause instanceof ZodError ? error.cause.flatten() : null,
+        // A stable code for refusals the client translates (`~/lib/agentActionErrors`).
+        appCode: appCodeOf(error),
       },
     };
   },

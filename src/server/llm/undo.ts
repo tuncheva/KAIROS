@@ -36,6 +36,7 @@
 import "server-only";
 
 import { TRPCError } from "@trpc/server";
+import { appError } from "~/server/api/appError";
 import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
 
 import type { PermissionFlag } from "~/lib/permissions";
@@ -77,8 +78,19 @@ export interface UndoResult {
     commentsDeleted: number;
     dependenciesRemoved: number;
   };
-  /** Operations that cannot be reversed, phrased for the user. */
+  /** Operations that cannot be reversed, as English sentences (logs, callers). */
   notReversed: string[];
+  /**
+   * The same, as data the client words in the user's language: the English
+   * sentences above were rendered verbatim in a Bulgarian interface.
+   */
+  notReversedItems: NotReversedItem[];
+}
+
+export interface NotReversedItem {
+  reason: "changedSince" | "truncated" | "noHistory" | "locked" | "deleted";
+  noun: "tasks" | "notes";
+  count: number;
 }
 
 interface TaskApplyResults {
@@ -118,7 +130,7 @@ async function claimApply(
     .where(and(eq(table.id, id), isNull(table.undoneAt)))
     .returning({ id: table.id });
   if (claimed.length === 0) {
-    throw new TRPCError({ code: "CONFLICT", message: ALREADY_UNDONE });
+    throw appError("CONFLICT", "UNDO_ALREADY_DONE", ALREADY_UNDONE);
   }
   return async () => {
     await ctx.db.update(table).set({ undoneAt: null }).where(eq(table.id, id));
@@ -142,45 +154,56 @@ function describeIrreversible(input: {
   unrestoredEdits: number;
   deleted: number;
   truncated: boolean;
-  noun: string;
+  noun: "tasks" | "notes";
   /** Notes left alone because they were locked after the change. */
   locked?: number;
   /** Rows left alone because they were changed after the plan. */
   changedSince?: number;
-}): string[] {
-  const out: string[] = [];
+}): NotReversedItem[] {
+  const out: NotReversedItem[] = [];
+  const { noun } = input;
   const locked = input.locked ?? 0;
   const changedSince = input.changedSince ?? 0;
 
-  if (changedSince > 0) {
-    out.push(
-      `${String(changedSince)} ${input.noun} were changed after the plan was applied, so I left them as they are.`,
-    );
-  }
+  if (changedSince > 0) out.push({ reason: "changedSince", noun, count: changedSince });
 
   if (input.truncated) {
-    out.push(
-      `This plan changed too many ${input.noun} to record their previous contents, so the edits can't be rolled back.`,
-    );
+    out.push({ reason: "truncated", noun, count: 0 });
   } else if (input.unrestoredEdits > 0) {
-    out.push(
-      `${String(input.unrestoredEdits)} ${input.noun} were edited before change history was kept, so I can't restore them.`,
-    );
+    out.push({ reason: "noHistory", noun, count: input.unrestoredEdits });
   }
 
-  if (locked > 0) {
-    out.push(
-      `${String(locked)} ${input.noun} were locked with a password after the change, so I left them as they are. Unlock them in Notes to edit them.`,
-    );
-  }
+  if (locked > 0) out.push({ reason: "locked", noun, count: locked });
 
-  if (input.deleted > 0) {
-    out.push(
-      `${String(input.deleted)} ${input.noun} were deleted. I have their contents but not their identity, so re-creating them would break anything that referred to them.`,
-    );
-  }
+  if (input.deleted > 0) out.push({ reason: "deleted", noun, count: input.deleted });
 
   return out;
+}
+
+/** The English sentence for one item, for logs and server-side callers. */
+function notReversedSentence(item: NotReversedItem): string {
+  const n = String(item.count);
+  switch (item.reason) {
+    case "changedSince":
+      return `${n} ${item.noun} were changed after the plan was applied, so I left them as they are.`;
+    case "truncated":
+      return `This plan changed too many ${item.noun} to record their previous contents, so the edits can't be rolled back.`;
+    case "noHistory":
+      return `${n} ${item.noun} were edited before change history was kept, so I can't restore them.`;
+    case "locked":
+      return `${n} ${item.noun} were locked with a password after the change, so I left them as they are. Unlock them in Notes to edit them.`;
+    case "deleted":
+      return `${n} ${item.noun} were deleted. I have their contents but not their identity, so re-creating them would break anything that referred to them.`;
+  }
+}
+
+/** Both forms of what could not be put back: the items and their sentences. */
+function irreversible(input: Parameters<typeof describeIrreversible>[0]): {
+  notReversed: string[];
+  notReversedItems: NotReversedItem[];
+} {
+  const items = describeIrreversible(input);
+  return { notReversed: items.map(notReversedSentence), notReversedItems: items };
 }
 
 /**
@@ -207,11 +230,7 @@ async function authorizeTaskUndo(
     }
   } catch (err) {
     if (err instanceof TRPCError && err.code === "FORBIDDEN") {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message:
-          "You can no longer change tasks in a project this plan touched, so nothing was undone.",
-      });
+      throw appError("FORBIDDEN", "UNDO_FORBIDDEN", "You can no longer change tasks in a project this plan touched, so nothing was undone.");
     }
     throw err;
   }
@@ -245,19 +264,16 @@ export async function undoTaskApply(
     .limit(1);
 
   if (!applyRow) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Nothing was applied for that plan." });
+    throw appError("NOT_FOUND", "UNDO_NOTHING_APPLIED", "Nothing was applied for that plan.");
   }
   if (applyRow.userId !== userId) {
     throw new TRPCError({ code: "FORBIDDEN" });
   }
   if (applyRow.undoneAt) {
-    throw new TRPCError({ code: "CONFLICT", message: ALREADY_UNDONE });
+    throw appError("CONFLICT", "UNDO_ALREADY_DONE", ALREADY_UNDONE);
   }
   if (!withinWindow(applyRow.createdAt)) {
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message: "That change is older than the undo window. Edit or delete the tasks directly instead.",
-    });
+    throw appError("BAD_REQUEST", "UNDO_WINDOW_PASSED", "That change is older than the undo window. Edit or delete the tasks directly instead.");
   }
 
   const results = JSON.parse(applyRow.resultJson) as TaskApplyResults;
@@ -490,7 +506,7 @@ export async function undoTaskApply(
         commentsDeleted,
         dependenciesRemoved,
       },
-      notReversed: describeIrreversible({
+      ...irreversible({
         unrestoredEdits: before?.truncated ? restorable.length : withoutHistory,
         deleted: deletedIds.size,
         truncated: Boolean(before?.truncated),
@@ -524,17 +540,14 @@ export async function undoNoteApply(
     .limit(1);
 
   if (!applyRow) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Nothing was applied for that plan." });
+    throw appError("NOT_FOUND", "UNDO_NOTHING_APPLIED", "Nothing was applied for that plan.");
   }
   if (applyRow.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
   if (applyRow.undoneAt) {
-    throw new TRPCError({ code: "CONFLICT", message: ALREADY_UNDONE });
+    throw appError("CONFLICT", "UNDO_ALREADY_DONE", ALREADY_UNDONE);
   }
   if (!withinWindow(applyRow.createdAt)) {
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message: "That change is older than the undo window. Delete the notes directly instead.",
-    });
+    throw appError("BAD_REQUEST", "UNDO_WINDOW_PASSED", "That change is older than the undo window. Delete the notes directly instead.");
   }
 
   const results = JSON.parse(applyRow.resultJson) as NoteApplyResults;
@@ -635,7 +648,7 @@ export async function undoNoteApply(
         commentsDeleted: 0,
         dependenciesRemoved: 0,
       },
-      notReversed: describeIrreversible({
+      ...irreversible({
         // Neither restored nor left alone for a reason: there was no history.
         unrestoredEdits: Math.max(0, editedNoteIds.size - notesRestored - lockedEdits - changedSince),
         deleted: deletedNoteIds.size,

@@ -19,6 +19,7 @@
  * already reviewed and approved.
  */
 
+import { appError } from "~/server/api/appError";
 import { TRPCError } from "@trpc/server";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 
@@ -71,6 +72,7 @@ import {
   readConfirmationToken,
   requireUserId,
   withDraftClaim,
+  draftStatusError,
 } from "./shared";
 
 const log = createLogger("agent.a5");
@@ -93,7 +95,7 @@ async function loadDraft(ctx: TRPCContext, draftId: string, userId: string) {
     .limit(1);
 
   if (!draft) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+    throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
   }
   if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
   return draft;
@@ -351,10 +353,7 @@ export const a5OrgAdmin = {
     const draft = await loadDraft(input.ctx, input.draftId, userId);
 
     if (draft.status === "applied" || draft.status === "expired") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not confirmable (status=${draft.status})`,
-      });
+      throw draftStatusError("confirm", draft.status);
     }
 
     const plan = OrgAdminDraftSchema.parse(
@@ -368,10 +367,7 @@ export const a5OrgAdmin = {
       plan.invites.length;
 
     if (total === 0) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "There is nothing to apply in this plan.",
-      });
+      throw appError("BAD_REQUEST", "PLAN_EMPTY", "There is nothing to apply in this plan.");
     }
 
     const token = mintConfirmationToken({
@@ -411,42 +407,24 @@ export const a5OrgAdmin = {
     const tokenPayload = readConfirmationToken(input.confirmationToken);
 
     if (tokenPayload.userId !== userId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Token user mismatch",
-      });
+      throw appError("FORBIDDEN", "CONFIRMATION_INVALID", "Token user mismatch");
     }
     if (tokenPayload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Token/draft mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Token/draft mismatch");
     }
     if (Date.now() > tokenPayload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_EXPIRED", "Confirmation token expired");
     }
 
     const draft = await loadDraft(input.ctx, input.draftId, userId);
     if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
+      throw draftStatusError("apply", draft.status);
     }
     if (draft.planHash !== tokenPayload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan was modified after confirmation");
     }
     if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Confirmation token mismatch");
     }
 
     // The checks above read the draft; this takes it, in one statement, so a
@@ -461,10 +439,7 @@ export const a5OrgAdmin = {
       JSON.parse(draft.planJson) as unknown,
     );
     if (hashPlan(plan) !== draft.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan was modified after confirmation");
     }
 
     const db = input.ctx.db;

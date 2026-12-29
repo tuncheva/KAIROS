@@ -2,6 +2,7 @@
  * A4 — Events Publisher: draft, confirm and apply event changes.
  */
 
+import { appError } from "~/server/api/appError";
 import { TRPCError } from "@trpc/server";
 import { eq, and } from "drizzle-orm";
 
@@ -39,6 +40,7 @@ import {
   mintConfirmationToken,
   readConfirmationToken,
   withDraftClaim,
+  draftStatusError,
 } from "./shared";
 import { getCalendarAccess } from "~/server/llm/calendar/calendarToken";
 import { eventSubscribers } from "~/server/notifications/audience";
@@ -76,7 +78,7 @@ async function loadDraft(ctx: TRPCContext, draftId: string, userId: string) {
     .limit(1);
 
   if (!draft)
-    throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+    throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
   if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
   return draft;
 }
@@ -184,10 +186,7 @@ export const a4EventsPublisher = {
     const draft = await loadDraft(input.ctx, input.draftId, userId);
 
     if (draft.status === "applied" || draft.status === "expired") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not confirmable (status=${draft.status})`,
-      });
+      throw draftStatusError("confirm", draft.status);
     }
 
     let plan = EventsPublisherDraftSchema.parse(
@@ -283,42 +282,24 @@ export const a4EventsPublisher = {
     const tokenPayload = readConfirmationToken(input.confirmationToken);
 
     if (tokenPayload.userId !== userId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Token user mismatch",
-      });
+      throw appError("FORBIDDEN", "CONFIRMATION_INVALID", "Token user mismatch");
     }
     if (tokenPayload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Token/draft mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Token/draft mismatch");
     }
     if (Date.now() > tokenPayload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_EXPIRED", "Confirmation token expired");
     }
 
     const draft = await loadDraft(input.ctx, input.draftId, userId);
     if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
+      throw draftStatusError("apply", draft.status);
     }
     if (draft.planHash !== tokenPayload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan was modified after confirmation");
     }
     if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Confirmation token mismatch");
     }
 
     // The checks above read the draft; this takes it, in one statement, so a
@@ -333,10 +314,7 @@ export const a4EventsPublisher = {
       JSON.parse(draft.planJson) as unknown,
     );
     if (hashPlan(plan) !== draft.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan was modified after confirmation",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan was modified after confirmation");
     }
 
     const results: EventsPublisherApplyOutput["results"] = {

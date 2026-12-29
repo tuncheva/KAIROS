@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { AlertCircle, Eye, EyeOff } from "~/components/ui/icons";
-import { toNotePassword } from "~/lib/notePassword";
+import { NOTE_PASSWORD_MIN_LENGTH, toNotePassword } from "~/lib/notePassword";
 
 import { Modal, ModalDismiss } from "~/components/ui/Modal";
 
@@ -264,12 +264,16 @@ export function DialogPasswordField({
   onChange,
   placeholder,
   autoComplete = "new-password",
-  hint,
+  hint: hintProp,
   inputRef,
   onEnter,
   /** Adds the shake when a submitted password came back rejected. */
   invalid = false,
-  /** A password being set: digits only, with the numeric keypad on touch. */
+  /**
+   * A password being set: digits only, with the numeric keypad on touch, and
+   * the rule (`NOTE_PASSWORD_MIN_LENGTH`) as the hint unless one is given —
+   * `false` for a confirm field, which repeats it for nothing.
+   */
   numeric = false,
 }: {
   id: string;
@@ -286,6 +290,10 @@ export function DialogPasswordField({
 }) {
   const t = useTranslations("notes");
   const [reveal, setReveal] = useState(false);
+  const hint =
+    hintProp === undefined && numeric
+      ? t("password.minDigits", { min: NOTE_PASSWORD_MIN_LENGTH })
+      : hintProp;
 
   return (
     <div className="mb-6 last:mb-0">

@@ -213,6 +213,7 @@ describeIntegration("undoing a task plan is re-authorized", () => {
     const res = await undo(draftId);
     expect(res.undone).toMatchObject({ tasksDeleted: 0, tasksRestored: 1 });
     expect(res.notReversed.join(" ")).toMatch(/2 tasks were changed after the plan/);
+    expect(res.notReversedItems).toContainEqual({ reason: "changedSince", noun: "tasks", count: 2 });
 
     const rows = await h.db
       .select({ id: tasks.id, title: tasks.title, priority: tasks.priority })

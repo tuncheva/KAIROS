@@ -2,6 +2,7 @@
  * A3 — Notes Vault: draft, confirm and apply changes to a user's notes.
  */
 
+import { appError } from "~/server/api/appError";
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
@@ -48,6 +49,7 @@ import {
   readConfirmationToken,
   tokenStillUsable,
   withDraftClaim,
+  draftStatusError,
 } from "./shared";
 import { noteContentHash, noteContentHashIs } from "./noteVersion";
 
@@ -260,7 +262,7 @@ export const a3NotesVault = {
       .limit(1);
 
     if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+      throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status === "confirmed") {
       // Idempotent confirm: allow the UI to recover if the user clicks Confirm twice.
@@ -296,10 +298,7 @@ export const a3NotesVault = {
     }
 
     if (draft.status !== "draft") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not confirmable (status=${draft.status})`,
-      });
+      throw draftStatusError("confirm", draft.status);
     }
 
     let plan = NotesVaultDraftSchema.parse(
@@ -397,16 +396,10 @@ export const a3NotesVault = {
 
     const payload = readConfirmationToken(input.confirmationToken);
     if (payload.userId !== userId || payload.draftId !== input.draftId) {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Confirmation token does not match user/draft",
-      });
+      throw appError("FORBIDDEN", "CONFIRMATION_INVALID", "Confirmation token does not match user/draft");
     }
     if (Date.now() > payload.expiresAt) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token expired",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_EXPIRED", "Confirmation token expired");
     }
 
     const [draft] = await input.ctx.db
@@ -423,25 +416,16 @@ export const a3NotesVault = {
       .limit(1);
 
     if (!draft)
-      throw new TRPCError({ code: "NOT_FOUND", message: "Draft not found" });
+      throw appError("NOT_FOUND", "DRAFT_NOT_FOUND", "Draft not found");
     if (draft.userId !== userId) throw new TRPCError({ code: "FORBIDDEN" });
     if (draft.status !== "confirmed") {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `Draft is not applicable (status=${draft.status})`,
-      });
+      throw draftStatusError("apply", draft.status);
     }
     if (draft.planHash !== payload.planHash) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Plan hash mismatch",
-      });
+      throw appError("BAD_REQUEST", "PLAN_CHANGED", "Plan hash mismatch");
     }
     if (draft.confirmationToken !== input.confirmationToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Confirmation token mismatch",
-      });
+      throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Confirmation token mismatch");
     }
 
     // The checks above read the draft; this takes it, in one statement, so a

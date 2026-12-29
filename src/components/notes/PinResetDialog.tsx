@@ -11,6 +11,8 @@
 
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { isNotePasswordRefusal, NOTE_PASSWORD_MIN_LENGTH } from "~/lib/notePassword";
 import {  } from "~/components/ui/icons";
 
 import { api } from "~/trpc/react";
@@ -67,7 +69,11 @@ export function PinResetDialog({
         setError(t("password.pinLocked"));
         return;
       }
-      setError(mutationError.message);
+      setError(
+        isNotePasswordRefusal(mutationError)
+          ? t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH })
+          : t("password.failed"),
+      );
     },
   });
 
@@ -83,6 +89,10 @@ export function PinResetDialog({
     }
     if (password !== confirmPassword) {
       setError(t("password.passwordsMismatch"));
+      return;
+    }
+    if (password.length < NOTE_PASSWORD_MIN_LENGTH) {
+      setError(t("password.tooShort", { min: NOTE_PASSWORD_MIN_LENGTH }));
       return;
     }
     setError(null);
@@ -136,7 +146,6 @@ export function PinResetDialog({
       <DialogPasswordField
         id="notes-reset-password"
         label={t("password.newPassword")}
-        hint={t("password.digitsOnly")}
         value={password}
         onChange={setPassword}
         numeric
@@ -144,6 +153,7 @@ export function PinResetDialog({
       <DialogPasswordField
         id="notes-reset-confirm"
         label={t("password.confirmPassword")}
+        hint={false}
         value={confirmPassword}
         onChange={setConfirmPassword}
         numeric

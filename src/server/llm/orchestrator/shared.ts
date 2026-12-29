@@ -37,6 +37,7 @@ import type {
 import {
   type A1Output,
 } from "~/server/llm/schemas/a1WorkspaceConciergeSchemas";
+import { appError } from "~/server/api/appError";
 import type { ResolvedPageContext } from "~/server/llm/prompts/pageContext";
 import {
   createLogger,
@@ -124,6 +125,25 @@ export function invalidPlanError(agent: string, error: unknown): TRPCError {
   });
 }
 
+/**
+ * A Confirm or Apply on a draft in the wrong state.
+ *
+ * The message keeps the status for the log; the client is told only which of
+ * the cases it is (`~/lib/agentActionErrors`), never the raw status.
+ */
+export function draftStatusError(kind: "confirm" | "apply", status: string): TRPCError {
+  const message =
+    kind === "confirm"
+      ? `Draft is not confirmable (status=${status})`
+      : `Draft is not applicable (status=${status})`;
+  if (status === "applied") return appError("BAD_REQUEST", "DRAFT_ALREADY_APPLIED", message);
+  if (status === "expired") return appError("BAD_REQUEST", "CONFIRMATION_EXPIRED", message);
+  if (kind === "apply" && status === "draft") {
+    return appError("BAD_REQUEST", "DRAFT_NOT_CONFIRMED", message);
+  }
+  return appError("BAD_REQUEST", "DRAFT_NOT_CONFIRMABLE", message);
+}
+
 export function createDraftId() {
   return `draft_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
@@ -185,7 +205,7 @@ export function readConfirmationToken(token: string): ConfirmationTokenPayload {
     const raw = Buffer.from(payloadB64, "base64url").toString("utf8");
     return JSON.parse(raw) as ConfirmationTokenPayload;
   } catch {
-    throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid confirmation token" });
+    throw appError("BAD_REQUEST", "CONFIRMATION_INVALID", "Invalid confirmation token");
   }
 }
 
@@ -240,10 +260,7 @@ export class DraftClaim {
       .returning({ id: t.id });
 
     if (claimed.length === 0) {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message: "This plan is already being applied, or has been.",
-      });
+      throw appError("CONFLICT", "DRAFT_ALREADY_APPLIED", "This plan is already being applied, or has been.");
     }
 
     this.undo = async () => {
